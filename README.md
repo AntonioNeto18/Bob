@@ -14,7 +14,7 @@ Ele fica num cantinho da tela, por cima das outras janelas, sem moldura e com fu
 - Arraste o personagem com o botão esquerdo; a posição é lembrada entre execuções
 - Ao clicar, ele balança para os lados e mostra um balão de fala estilo cartoon, que se ajusta ao texto, aparece acima ou abaixo conforme o espaço na tela e some sozinho
 - Vários balões ao mesmo tempo: eles se empilham, com o mais recente colado ao personagem (e com a setinha) e os mais antigos se afastando
-- Animações por estado: parado ele respira e pisca; enquanto houver balão aberto, ele fala
+- Animações por estado: parado ele respira e pisca; pensando, olha para cima de um lado para o outro com a antena acesa; enquanto houver balão aberto, ele fala
 - Menu no botão direito: **Voltar para o canto** e **Sair**
 - Se faltar a animação de um estado, usa a de `idle`; se faltarem as animações, usa a imagem estática
 
