@@ -1,0 +1,23 @@
+# Ambientes virtuais
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Configuração local do usuário (posição salva, preferências) e segredos
+config.json
+.env
+
+# Build (PyInstaller)
+build/
+dist/
+
+# Editores e sistema
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
