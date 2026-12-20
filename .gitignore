@@ -11,6 +11,9 @@ __pycache__/
 config.json
 .env
 
+# Memória das conversas do Pingo (histórico pessoal)
+*.db
+
 # Build (PyInstaller)
 build/
 dist/
