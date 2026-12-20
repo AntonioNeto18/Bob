@@ -1,7 +1,9 @@
 import math
+import random
+import time
 
 from PySide6.QtWidgets import QLabel, QApplication
-from PySide6.QtGui import QPixmap, QPainter, QMovie
+from PySide6.QtGui import QPixmap, QPainter, QMovie, QImageReader
 from PySide6.QtCore import Signal, Qt, QPoint, QVariantAnimation
 
 from src.core.character_state import CharacterState
@@ -19,6 +21,14 @@ class Character(QLabel):
     ROCK_DAMPING = 3.5        # quanto mais alto, mais rápido perde força
     ROCK_PIVOT_Y = 0.9        # ponto de giro: 0 = topo, 1 = base da imagem
     ROCK_ROLL = 0.25          # quanto ele "rola" para o lado ao inclinar
+
+    # Sincronia da boca com a voz (lipsync.webp: 1ª metade olhos abertos, 2ª metade piscando)
+    LIPSYNC_FILE = "lipsync.webp"
+    MOUTH_SILENCE = 0.008     # volume abaixo disso = boca fechada (pausas entre palavras)
+    MOUTH_FALL = 0.45         # quanto a boca fecha por trecho (~43 ms): abre na hora, fecha suave
+    MOUTH_BOB = 0.02          # quanto ele "pula" (fração da altura) com a boca toda aberta
+    BLINK_EVERY_S = (2.5, 5.0)
+    BLINK_S = 0.15
 
     def __init__(self, config):
         super().__init__()
@@ -47,6 +57,13 @@ class Character(QLabel):
 
         size = self.config.get("size", 200)
         self.setFixedSize(size, size)
+
+        self._lipsync_frames = None   # carregado na primeira fala
+        self._lip_syncing = False
+        self._mouth = 0.0             # abertura atual da boca (0 a 1)
+        self._voice_peak = 0.0        # volume mais alto recente, para a escala se adaptar à voz
+        self._next_blink = 0.0
+        self._blink_until = 0.0
 
         self.state = None
         self.set_state(CharacterState.IDLE)
@@ -83,6 +100,8 @@ class Character(QLabel):
         return None
 
     def _on_frame_changed(self):
+        if self._lip_syncing:
+            return  # enquanto fala, quem escolhe o quadro é o volume da voz
         self._pixmap = self._movie.currentPixmap().scaled(
             self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.update()  # o paintEvent desenha o quadro (com o balanço por cima)
@@ -99,6 +118,70 @@ class Character(QLabel):
         # Mantém a proporção
         self._pixmap = pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.update()
+
+    # --- Boca sincronizada com a voz ---------------------------------------
+
+    def start_lip_sync(self):
+        """A partir de agora a boca segue set_mouth(), no lugar da animação do estado."""
+        if self._load_lipsync_frames():
+            self._lip_syncing = True
+            self._mouth = 0.0
+            self._voice_peak = 0.12  # volume típico de pico da voz; se ajusta sozinho
+            self._next_blink = time.monotonic() + random.uniform(*self.BLINK_EVERY_S)
+            self._show_mouth()
+
+    def set_mouth(self, level):
+        """level: volume do trecho de voz tocando agora (0 a 1)."""
+        if not self._lip_syncing:
+            return
+        self._voice_peak = max(level, self._voice_peak * 0.995)
+        target = 0.0
+        if level > self.MOUTH_SILENCE:
+            target = min(1.0, level / (self._voice_peak * 0.6))
+        # Abre na hora (as sílabas são rápidas), mas fecha aos poucos para não tremer
+        self._mouth = target if target > self._mouth else self._mouth * self.MOUTH_FALL + target * (1 - self.MOUTH_FALL)
+        self._show_mouth()
+
+    def stop_lip_sync(self):
+        """Volta para a animação do estado atual."""
+        if not self._lip_syncing:
+            return
+        self._lip_syncing = False
+        self._mouth = 0.0
+        if self._movie.state() == QMovie.Running:
+            self._on_frame_changed()
+        else:
+            self.update()
+
+    def _show_mouth(self):
+        now = time.monotonic()
+        if now >= self._next_blink:
+            self._blink_until = now + self.BLINK_S
+            self._next_blink = now + random.uniform(*self.BLINK_EVERY_S)
+        levels = len(self._lipsync_frames) // 2
+        index = round(self._mouth * (levels - 1))
+        if now < self._blink_until:
+            index += levels  # mesma boca, olhos fechados
+        self._pixmap = self._lipsync_frames[index]
+        self.update()
+
+    def _load_lipsync_frames(self):
+        if self._lipsync_frames is None:
+            self._lipsync_frames = []
+            folder = self.config.path("character_folder")
+            path = folder / self.LIPSYNC_FILE if folder else None
+            if path is not None and path.exists():
+                reader = QImageReader(str(path))
+                while reader.canRead():
+                    image = reader.read()
+                    if image.isNull():
+                        break
+                    self._lipsync_frames.append(QPixmap.fromImage(image).scaled(
+                        self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            if len(self._lipsync_frames) < 4:
+                print(f"[character] {path} ausente ou incompleto: a boca não vai acompanhar a voz.")
+                self._lipsync_frames = []
+        return bool(self._lipsync_frames)
 
     # --- Balanço (animação por código, funciona com qualquer estado) -----
 
@@ -130,7 +213,9 @@ class Character(QLabel):
         # Base arredondada "rola" no chão: inclinar também desloca para o lado
         roll = math.radians(self._angle) * h * self.ROCK_ROLL
 
-        p.translate(pivot_x + roll, pivot_y)
+        bob = -self._mouth * h * self.MOUTH_BOB if self._lip_syncing else 0.0  # pulinho ao falar
+
+        p.translate(pivot_x + roll, pivot_y + bob)
         p.rotate(self._angle)
         p.translate(-pivot_x, -pivot_y)
         p.drawPixmap(

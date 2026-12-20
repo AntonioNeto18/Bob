@@ -1,14 +1,16 @@
 from PySide6.QtCore import QObject, QRect, Signal
 
-from src.ui.dialog import Dialog
-from src.ui.tail_direction import TailDirection
+from src.desktop.ui.dialog import Dialog
+from src.desktop.ui.speaker import Speaker
+from src.desktop.ui.tail_direction import TailDirection
 
 
 class DialogStack(QObject):
     """Pilha de balões de fala em volta do personagem.
 
     Regras:
-    - o balão mais recente fica colado ao personagem e é o único com seta;
+    - o balão mais recente fica colado ao personagem; só ele pode ter seta,
+      e só se for uma fala do Pingo;
     - os mais antigos se afastam dele (para cima, ou para baixo se a pilha
       estiver embaixo do personagem);
     - passou de `max_dialogs` ou da borda da tela, o mais antigo sai;
@@ -35,17 +37,33 @@ class DialogStack(QObject):
 
     # --- API usada pela Main ---------------------------------------------
 
-    def push(self, message, anchor, screen):
-        """Cria um balão com a mensagem e reorganiza a pilha em volta de `anchor`."""
-        dialog = Dialog(self.config)
+    def push(self, message, anchor, screen, speaker=Speaker.PINGO, persistent=False):
+        """Cria um balão com a mensagem e reorganiza a pilha em volta de `anchor`.
+
+        persistent=True: o balão não some sozinho; tire com remove().
+        Retorna o balão criado.
+        """
+        dialog = Dialog(self.config, speaker)
         dialog.set_message(message)
         dialog.closed.connect(self._on_dialog_closed)
+        dialog.persistent = persistent
         self._dialogs.append(dialog)
 
         while len(self._dialogs) > self.config.get("max_dialogs", 4):
             self._discard(self._dialogs[0])
 
         self.layout(anchor, screen)  # posiciona e só então mostra (sem "piscar")
+        return dialog
+
+    def remove(self, dialog):
+        """Tira um balão da pilha (se ainda estiver nela) e reorganiza os que sobraram."""
+        if dialog not in self._dialogs:
+            return
+        self._discard(dialog)
+        if self._dialogs:
+            self.layout(self._anchor, self._screen)
+        else:
+            self.emptied.emit()
 
     def layout(self, anchor, screen):
         """Reposiciona todos os balões em volta de `anchor` (personagem) dentro de `screen`."""
@@ -54,7 +72,8 @@ class DialogStack(QObject):
             return
 
         newest = self._dialogs[-1]
-        newest.set_tail(TailDirection.DOWN)  # garante a altura com seta antes de medir
+        has_tail = newest.speaker is Speaker.PINGO  # só a fala do Pingo aponta para ele
+        newest.set_tail(TailDirection.DOWN if has_tail else TailDirection.NONE)  # altura final antes de medir
         above = anchor.top() - newest.height() >= screen.top()
         direction = TailDirection.DOWN if above else TailDirection.UP
 
@@ -62,7 +81,7 @@ class DialogStack(QObject):
         overflow = []
         for i, dialog in enumerate(reversed(self._dialogs)):  # do mais recente ao mais antigo
             x = self._centered_x(dialog, anchor, screen)
-            if i == 0:
+            if i == 0 and has_tail:
                 dialog.set_tail(direction, anchor.center().x() - x)  # seta aponta para o personagem
             else:
                 dialog.set_tail(TailDirection.NONE)
@@ -82,7 +101,7 @@ class DialogStack(QObject):
 
             dialog.move(x, y)
             if not dialog.isVisible():
-                dialog.popup()  # só balões novos: os antigos mantêm o timer que já tinham
+                dialog.popup(dialog.persistent)  # só balões novos: os antigos mantêm o timer que já tinham
 
         for dialog in overflow:
             self._discard(dialog)
