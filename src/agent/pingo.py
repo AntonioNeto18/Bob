@@ -9,7 +9,6 @@ from src.agent.tools.system import check_battery_status, check_disk_space
 
 set_tracing_disabled(True)
 
-
 class Pingo:
     def __init__(self, config):
         self.config = config
