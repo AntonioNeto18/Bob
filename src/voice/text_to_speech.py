@@ -59,24 +59,33 @@ class TextToSpeech:
         self.rate = rate
         self.pitch = pitch
         self._stop = threading.Event()
+        self._cancel = self._stop  # o pedido de parada que vale para a fala atual
 
-    def speak(self, text, on_start=None, on_level=None):
+    def speak(self, text, on_start=None, on_level=None, cancel=None):
         """Gera e toca a fala. BLOQUEIA até terminar (ou até stop()).
 
         on_start(): chamado quando o som começa a sair (não antes: gerar leva ~1 s).
         on_level(nível): volume do trecho tocando agora, de 0 a 1, ~23 vezes por segundo
             (serve para mexer a boca do personagem junto com a voz). Termina com 0.
+        cancel: threading.Event só desta fala. Com ele, quem pediu a fala pode cancelá-la
+            antes mesmo de ela começar (sem ele, um stop() de antes desta fala é ignorado).
         Precisa de internet. Levanta exceção se o serviço de voz falhar.
         """
         text = self.clean(text)
         if not text:
             return
-        self._stop.clear()  # um stop() antigo (de antes desta fala) não vale para ela
+        if cancel is None:
+            self._stop.clear()  # um stop() antigo (de antes desta fala) não vale para ela
+            cancel = self._stop
+        self._cancel = cancel
+        if cancel.is_set():
+            return
         asyncio.run(self._speak(split_sentences(text), on_start, on_level))
 
     def stop(self):
         """Interrompe a fala em andamento. Pode ser chamado de qualquer thread."""
         self._stop.set()
+        self._cancel.set()
 
     def synthesize(self, text):
         """Texto -> áudio PCM 16 bits mono (bytes), sem tocar."""
@@ -105,7 +114,7 @@ class TextToSpeech:
                         on_start()
                 # Tocar bloqueia: vai para outra thread para as próximas frases continuarem baixando
                 await asyncio.to_thread(self._play, stream, pcm, on_level)
-                if self._stop.is_set():
+                if self._cancel.is_set():
                     break
         finally:
             for task in tasks:
@@ -121,17 +130,17 @@ class TextToSpeech:
     async def _wait(self, task):
         """Espera o áudio de uma frase, desistindo logo se stop() for chamado."""
         while not task.done():
-            if self._stop.is_set():
+            if self._cancel.is_set():
                 return None
             await asyncio.wait({task}, timeout=0.05)
-        return None if self._stop.is_set() else task.result()
+        return None if self._cancel.is_set() else task.result()
 
     async def _synthesize(self, text, limit):
         async with limit:
             communicate = edge_tts.Communicate(text, self.voice, rate=self.rate, pitch=self.pitch)
             chunks = []
             async for chunk in communicate.stream():
-                if self._stop.is_set():
+                if self._cancel.is_set():
                     return b""
                 if chunk["type"] == "audio":
                     chunks.append(chunk["data"])
@@ -150,7 +159,7 @@ class TextToSpeech:
         step = self.CHUNK_FRAMES * 2  # 2 bytes por amostra
         previous = None
         for start in range(0, len(pcm), step):
-            if self._stop.is_set():
+            if self._cancel.is_set():
                 break
             chunk = pcm[start:start + step]
             stream.write(chunk)  # volta quando o trecho entra no buffer da placa de som
