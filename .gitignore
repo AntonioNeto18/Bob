@@ -13,6 +13,7 @@ config.json
 
 # Memória das conversas do Pingo (histórico pessoal)
 *.db
+*.db*
 
 # Build (PyInstaller)
 build/
@@ -24,3 +25,4 @@ dist/
 Thumbs.db
 desktop.ini
 .DS_Store
+/.impeccable/
