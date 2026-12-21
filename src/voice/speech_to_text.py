@@ -7,7 +7,7 @@ import speech_recognition as sr
 
 
 class SpeechToText:
-    def __init__(self, language="pt-BR", pause_threshold=0.8, phrase_time_limit=15):
+    def __init__(self, language="pt-BR", pause_threshold=1.0, phrase_time_limit=15):
         """
         language: idioma do reconhecimento (ex.: "pt-BR").
         pause_threshold: segundos de silêncio que encerram uma frase.
