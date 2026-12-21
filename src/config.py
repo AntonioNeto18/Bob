@@ -60,6 +60,13 @@ class Config:
         self.config_data[key] = value
         self.save_config()
 
+    def unset(self, key):
+        """Apaga a chave salva (volta ao padrão, se houver)."""
+        self.config_data.pop(key, None)
+        if key in DEFAULTS:
+            self.config_data[key] = DEFAULTS[key]
+        self.save_config()
+
     def path(self, key):
         """Resolve um caminho salvo na config relativo à raiz do projeto."""
         value = self.get(key)
