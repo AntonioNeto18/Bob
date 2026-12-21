@@ -1,0 +1,512 @@
+# Como o Pingo funciona por dentro
+
+Guia de estudo do código: o que cada arquivo, classe e função faz, como as peças conversam e o que dá para reaproveitar fora da interface (no CLI, por exemplo).
+
+---
+
+## 1. Visão geral: as camadas
+
+```
+            main.py (desktop)                 src/cli/main.py (terminal)
+                  │                                     │
+                  ▼                                     │
+  ┌──────────────────────────────┐                      │
+  │ src/desktop  (PySide6)       │  só EXIBE            │
+  │  Interface, ServiceBridge,   │                      │
+  │  ui/ (Character, Dialog...)  │                      │
+  └──────────────┬───────────────┘                      │
+                 │ chama métodos / recebe avisos         │
+                 ▼                                       │
+  ┌──────────────────────────────┐                      │
+  │ src/assistant  (sem Qt)      │  DECIDE              │
+  │  AssistantService            │                      │
+  └───────┬──────────────┬───────┘                      │
+          ▼              ▼                               ▼
+  ┌──────────────┐ ┌──────────────────┐        ┌──────────────┐
+  │ src/agent    │ │ src/voice        │        │ src/agent    │
+  │ Pingo + tools│ │ STT, TTS, eco,   │        │ Pingo        │
+  │ (sem Qt)     │ │ boca (sem Qt)    │        └──────────────┘
+  └──────────────┘ └──────────────────┘
+          ▲              ▲
+          └────────────── src/config.py (Config) ──────────────┘
+```
+
+A regra principal: **só `src/desktop` importa PySide6**. Tudo que é decisão (quando falar, quando mostrar a resposta, o que fazer com o que o microfone ouviu) mora no `AssistantService`, que não sabe que existe uma janela.
+
+| Pacote | Depende de Qt? | Pode ser usado no CLI? |
+|---|---|---|
+| `src/config.py` | não | sim (já é) |
+| `src/agent/` | não | sim (o CLI usa o `Pingo` direto) |
+| `src/voice/` | não | sim (STT e TTS funcionam sozinhos) |
+| `src/assistant/` | não | sim, ver a [seção 6](#6-reaproveitando-no-cli) |
+| `src/desktop/` | **sim** | não |
+
+---
+
+## 2. Pontos de entrada
+
+### Desktop: [main.py](main.py)
+
+```python
+load_dotenv()                      # lê o .env e coloca GROQ_API_KEY nas variáveis de ambiente
+app = QApplication(sys.argv)       # o "motor" do Qt: precisa existir antes de qualquer janela
+window = Interface()               # monta tudo (config, personagem, serviço...)
+window.show()
+sys.exit(app.exec())               # entra no loop de eventos do Qt até o usuário clicar em "Sair"
+```
+
+`load_dotenv()` roda no nível do módulo (antes do `if __name__`), então a chave já está carregada quando o `Pingo` é criado.
+
+### Terminal: [src/cli/main.py](src/cli/main.py)
+
+Rodado com `python -m src.cli.main` (o `-m` faz o Python tratar a raiz do projeto como base dos imports `src.…`).
+
+- `main()` é `async`: cria um `Pingo(Config())` e fica num loop `input()` → `await pingo.chat(...)` → `print`.
+- `EXIT_COMMANDS`: "sair", "exit", "quit" encerram.
+- `except (EOFError, KeyboardInterrupt)`: Ctrl+C ou Ctrl+Z também saem sem traceback.
+- `except Exception` em volta do `chat`: erro de rede ou de chave não derruba a conversa, só avisa.
+- `asyncio.run(main())`: cria o loop asyncio, roda a conversa e fecha o loop no fim.
+
+---
+
+## 3. O fluxo da aplicação
+
+### 3.1 Inicialização (desktop)
+
+1. `Interface.__init__` cria **um** `Config` e passa para todo mundo (personagem, balões, serviço). Assim todos leem e gravam no mesmo `config.json`.
+2. Cria `Character`, `DialogStack` e `Chat` (as peças visuais). O chat já é posicionado no canto inferior esquerdo, mas começa escondido.
+3. Cria o `ServiceBridge` e o `AssistantService(config, bridge)`. O serviço vai avisar a ponte, e a ponte vira sinais do Qt.
+4. Liga `aboutToQuit` → `service.shutdown`, para as threads pararem ao fechar.
+5. Configura a janela (sem moldura, transparente, sempre por cima, fora da barra de tarefas), monta o layout, conecta os sinais e posiciona no canto.
+6. `service.start()`: sobe a thread do serviço e, se "Ouvir" estava marcado da última vez, liga o microfone.
+
+### 3.2 As threads
+
+| Thread | Quem cria | O que roda |
+|---|---|---|
+| principal (Qt) | `QApplication` | toda a interface: desenhar, mouse, balões |
+| `assistant` | `AssistantService` | o loop asyncio: **todas as decisões** e o agente (`await pingo.chat`) |
+| `speech` | `AssistantService` (`ThreadPoolExecutor` de 1) | `TextToSpeech.speak`, que bloqueia enquanto toca |
+| escuta | `SpeechRecognition` (`listen_in_background`) | captura do microfone e envio ao Google |
+| `listen-start` | `AssistantService` | só a calibração do microfone (~0,5 s), depois some |
+| `asyncio.to_thread` | o SDK do agente e o TTS | ferramentas síncronas do agente; escrita do áudio na placa de som |
+
+Por que tudo de decisão numa thread só? Porque o estado (`_state`, `_speech_pending`, `_playing`...) é alterado por eventos que chegam de várias threads (microfone, fala, agente). Em vez de usar travas (locks), cada evento é **agendado** na thread `assistant` com `_call(...)`, e lá eles rodam um de cada vez.
+
+### 3.3 Pergunta digitada, com voz ligada
+
+```
+Chat (Enter ou ➤)
+  └─ submitted(str) ──► service.send(text)                         [thread Qt]
+                          └─ _call(_on_user_message)  ──►           [thread assistant]
+                               ├─ listener.on_user_message ──► bridge ──► Interface.show_user_message (mensagem azul no chat, sem balão)
+                               ├─ _set_state(THINKING)     ──► bridge ──► Interface.on_state_changed ("..." em cima do Pingo, "digitando..." no chat, animação pensando)
+                               └─ create_task(_ask(text))
+                                    └─ await pingo.chat(text)   (Groq + ferramentas)
+                                    └─ voz ligada: guarda em _speech_pending e manda _speak para a thread speech
+_speak (thread speech)
+  └─ TextToSpeech.speak(...)
+       ├─ baixa as frases em paralelo (~1 s)
+       ├─ on_start ─► _call(_on_speech_started) ─► estado SPEAKING + on_answer ─► Interface: tira "...", mostra resposta, liga a boca
+       ├─ on_level (a cada ~43 ms) ─► MouthFollower ─► listener.on_mouth ─► Character.set_mouth
+       └─ fim ─► _call(_on_speech_finished) ─► estado IDLE ─► Interface: boca desligada, animação parada
+```
+
+Com a voz desligada, `_ask` chama direto `_show_answer(answer, IDLE)`: o "..." sai e a resposta aparece na hora.
+
+### 3.4 Pergunta falada
+
+O `SpeechToText` chama `on_text` na thread de escuta → `_call(_on_heard, text)` → na thread do serviço, `_on_heard` decide:
+
+1. Se ele está falando, esperando o áudio ficar pronto, ou falou há menos de 3 s:
+   - comando de parar ("para", "Pingo, chega") → `_stop_speech()` e fim;
+   - parece eco da própria voz → ignora;
+   - senão é você interrompendo → `_stop_speech()` e segue.
+2. Se ainda está pensando na pergunta anterior → ignora.
+3. Senão → `_on_user_message(text)`, igual à pergunta digitada.
+
+### 3.5 Clique no Pingo
+
+`Interface.on_character_clicked` balança o personagem e pergunta `service.interrupt()`:
+- devolveu `True`: havia fala (ou voz sendo gerada) e ela foi interrompida, então para por aí;
+- devolveu `False`: abre ou fecha a janela de chat.
+
+O chat também fecha pelo X do cabeçalho.
+
+### 3.6 Encerramento
+
+"Sair" → `QApplication.quit` → sinal `aboutToQuit` → `service.shutdown()`: para o microfone, cancela a fala, espera a thread de fala, espera até 5 s uma resposta do agente em andamento, para o loop e o fecha.
+
+---
+
+## 4. Arquivo por arquivo
+
+### 4.1 [src/config.py](src/config.py): configuração (sem Qt, reaproveitável)
+
+- `BASE_DIR`: raiz do projeto. Se o app estiver empacotado (PyInstaller, `sys.frozen`), é a pasta do `.exe`; senão, dois níveis acima deste arquivo. Por isso os caminhos funcionam de qualquer pasta de onde você rode.
+- `DEFAULTS`: todas as opções com o valor padrão. Só tipos que o JSON aceita (caminhos ficam como texto).
+
+**Classe `Config`**
+- `__init__(config_file)`: guarda o caminho e já carrega os dados.
+- `load_config()`: `dict(DEFAULTS)` faz uma **cópia** (alterar `data` não altera `DEFAULTS`); depois `data.update(json...)` sobrepõe com o que estiver salvo. JSON quebrado não derruba o app: avisa e usa os padrões.
+- `save_config()`: grava tudo. `ensure_ascii=False` mantém acentos legíveis no arquivo.
+- `get(key, default)` / `set(key, value)`: `set` salva no disco na hora.
+- `unset(key)`: apaga a chave (volta ao padrão, se houver). Usado no "Voltar para o canto".
+- `path(key)`: transforma um caminho relativo salvo na config em caminho absoluto a partir do `BASE_DIR`.
+
+### 4.2 [src/agent/](src/agent/): o agente (sem Qt, reaproveitável)
+
+#### [pingo.py](src/agent/pingo.py): classe `Pingo`
+
+- `set_tracing_disabled(True)`: o SDK tentaria mandar rastros para a OpenAI; não usamos.
+- `__init__(config)`:
+  - `_load_api_key()`: lê `GROQ_API_KEY`; sem ela, levanta `ValueError` (o serviço transforma isso em "Ops, não consegui pensar").
+  - `_load_instruction()`: lê [instructions.md](src/agent/instructions.md) (a personalidade).
+  - `_load_tools()`: a lista de ferramentas que o modelo pode chamar.
+  - `_load_client()`: `AsyncOpenAI` apontando para o Groq (a API do Groq imita a da OpenAI).
+  - `Agent(..., model=OpenAIChatCompletionsModel(model, openai_client))`: **essa linha é a que faz usar o Groq**. Se `model` fosse só um texto, o SDK mandaria para a OpenAI.
+  - `SQLiteSession(...)`: memória da conversa em `pingo_memory.db`; `SessionSettings(limit=20)` manda só as últimas 20 mensagens para o modelo.
+- `async chat(message)`: `Runner.run` faz o ciclo completo (modelo → chama ferramenta → modelo de novo...) e devolve `final_output`, o texto final.
+
+Atenção: o cliente `AsyncOpenAI` fica preso ao loop asyncio em que foi usado pela primeira vez. Por isso o serviço cria o `Pingo` **dentro** do seu loop e usa sempre o mesmo loop.
+
+#### [tools/\_\_init\_\_.py](src/agent/tools/__init__.py)
+
+- `pingo_tool(func)`: decorador que transforma uma função Python em ferramenta do agente.
+  - `strict_mode=has_params`: ferramenta **sem** parâmetros usa schema não estrito. O Groq rejeita schema estrito com `properties` vazio (foi o erro 400 "required present but properties missing").
+  - `failure_error_function=_tool_error`: decide o que o modelo recebe quando a ferramenta falha.
+- `_tool_error(ctx, error)`: `ValueError` é erro "nosso" (ex.: "Volume inválido") e a mensagem vai para o modelo, que pode corrigir e tentar de novo; outros erros viram um aviso genérico, para não vazar detalhes internos.
+
+#### [tools/clock.py](src/agent/tools/clock.py): data e hora
+
+As funções com `@pingo_tool` são as que o modelo vê; os docstrings (com a seção `Args:`) viram a descrição que o modelo lê. A lógica fica nas funções `_privadas`.
+- `get_datetime(field)`: `field` é um `Literal`, então o modelo só pode escolher valores válidos ("completo", "hora", "dia_da_semana"...).
+- `calculate_datetime(years, months, weeks, days, hours, minutes, from_date)`: soma ou subtrai tempo; negativos vão para o passado.
+- `days_between(target_date, from_date)`: "faltam N dias" / "já se passaram N dias" / "é hoje".
+- `_describe(moment, field)`: formata em português usando `WEEKDAYS` e `MONTHS` (sem depender do idioma do Windows).
+- `_shift(...)`: anos e meses pelo calendário. `min(base.day, monthrange(...)[1])` evita data impossível (31/01 + 1 mês = 28/02 ou 29/02). Semanas, dias, horas e minutos são somados com `timedelta`.
+- `_parse(text)`: tenta cada formato de `DATE_FORMATS`; se nenhum servir, `ValueError` com o formato certo (o modelo lê e tenta de novo).
+
+#### [tools/volume.py](src/agent/tools/volume.py): volume do Windows
+
+- `get_volume_level()` / `set_volume_level(level)`: ler e ajustar. `set` valida 0–100 com `ValueError`.
+- `_with_speakers(action)`: `comtypes.CoInitialize()` / `CoUninitialize()`. O SDK roda ferramentas síncronas em outra thread (`asyncio.to_thread`), e o COM do Windows precisa ser iniciado em **cada** thread que o usa.
+- `_call(action)`: `AudioUtilities.GetSpeakers().EndpointVolume` (API nova do pycaw).
+- `_read(speakers)`: converte para valores Python comuns (`round(... * 100)`, `bool(...)`), para nenhum objeto COM sair da thread.
+- `_describe(level, muted)`: monta a frase.
+
+#### [tools/system.py](src/agent/tools/system.py): bateria e disco
+
+- `check_battery_status()`: `psutil.sensors_battery()` é `None` em desktop sem bateria. `secsleft` pode ser "desconhecido" ou "ilimitado" (na tomada); só mostra o tempo quando é um número de verdade.
+- `check_disk_space(drive)`: sem `drive`, lista todos; com `drive`, valida e mostra as unidades disponíveis se não existir.
+- `_list_drives()`: `if p.fstype` ignora unidades sem sistema de arquivos (leitor de CD vazio).
+- `_normalize_drive(drive)`: aceita "c", "C:", "c:\\" ou "C:/" e devolve "C:\\".
+- `_describe_drive`, `_format_size` (GB/TB), `_format_duration` (ex.: "1h05min").
+
+### 4.3 [src/voice/](src/voice/): ouvir e falar (sem Qt, reaproveitável)
+
+#### [speech_to_text.py](src/voice/speech_to_text.py): classe `SpeechToText`
+
+- `__init__(language, pause_threshold, phrase_time_limit)`: `pause_threshold=0.8` = 0,8 s de silêncio encerra a frase. `dynamic_energy_threshold=True` se adapta ao barulho do ambiente.
+- `is_listening`: `True` enquanto a escuta contínua está ligada.
+- `start(on_text, on_error)`: calibra com o ruído de fundo (`adjust_for_ambient_noise`) e chama `listen_in_background`, que cria a thread de escuta. `on_text` é chamado **naquela thread**. Sem microfone, levanta `OSError`.
+  - `on_audio` (função interna): cada frase captada vai para `_recognize`.
+- `stop()`: para a escuta (`wait_for_stop=False` não trava quem chamou).
+- `listen_once(timeout)`: escuta **uma** frase e devolve o texto (bloqueia). Bom para um CLI por voz.
+- `transcribe_file(path)`: transcreve um WAV (usado nos testes de eco).
+- `_recognize(audio, on_error)`: `recognize_google`. `UnknownValueError` (barulho, fala incompreensível) → `None`; `RequestError` (sem internet) → `on_error`, ou levanta se não houver `on_error`.
+- `paused`: sobrou da versão antiga (pausava durante a fala). O serviço não usa mais, porque a escuta precisa continuar para dar para interromper.
+
+#### [text_to_speech.py](src/voice/text_to_speech.py): classe `TextToSpeech`
+
+- `_EMOJI`: regex que tira emojis e símbolos (senão a voz leria "relógio despertador").
+- `split_sentences(text, min_chars=25)`: divide em frases em `.`, `!`, `?` e `…`. Frases com menos de 25 letras são juntadas à seguinte, porque cada pedaço é um pedido ao serviço (~1 s de custo fixo).
+- `__init__(voice, rate, pitch)`: a voz e os ajustes. `_stop` é o pedido de parada geral; `_cancel` é o que vale para a fala atual.
+- `speak(text, on_start, on_level, cancel)`: **bloqueia** até terminar.
+  - `cancel`: um `threading.Event` só desta fala. O serviço usa isso para cancelar uma fala que ainda está na fila, sem risco de um "pare" antigo cancelar a próxima. Sem `cancel` (uso simples, como num CLI), usa o `_stop` interno e o limpa antes.
+  - `asyncio.run(self._speak(...))`: o edge-tts é assíncrono, então cada fala roda o próprio loop.
+- `stop()`: pode ser chamado de qualquer thread.
+- `synthesize(text)`: só gera o áudio (PCM), sem tocar. Usado para gerar amostras.
+- `clean(text)`: tira emojis e espaços sobrando.
+- `_speak(sentences, on_start, on_level)`: **a parte do atraso baixo**.
+  - `tasks = [create_task(self._synthesize(s, limit)) ...]`: todas as frases começam a baixar juntas (no máximo 3 ao mesmo tempo, pelo `Semaphore`).
+  - Para cada frase, na ordem: espera o áudio dela (`_wait`), abre o alto-falante na primeira vez e chama `on_start` (é aí que a resposta aparece na tela), e toca com `asyncio.to_thread(self._play, ...)`. Tocar bloqueia, então vai para outra thread para as próximas frases continuarem baixando.
+  - `finally`: cancela downloads que sobraram, fecha o alto-falante e manda `on_level(0.0)` (boca fechada).
+- `_wait(task)`: espera em passos de 50 ms, para um `stop()` ter efeito mesmo enquanto o áudio ainda está baixando.
+- `_synthesize(text, limit)`: baixa o MP3 do edge-tts em pedaços e decodifica com `miniaudio` para PCM 16 bits, mono, 24 kHz.
+- `_play(stream, pcm, on_level)`: toca em pedaços de 1024 amostras (~43 ms), conferindo o cancelamento entre um e outro. Reporta o volume do pedaço **anterior**, porque quando `stream.write` volta, é o anterior que está saindo do alto-falante (isso deixa a boca mais sincronizada).
+- `_level(chunk)`: volume médio do pedaço, de 0 a 1.
+
+#### [interruption.py](src/voice/interruption.py): eco e comandos de parar
+
+- `STOP_COMMANDS`: frases que só mandam calar.
+- `ECHO_THRESHOLD = 0.75`: se 75% das palavras ouvidas estão na fala do Pingo, é eco. Medido com transcrições reais: eco dá 0,8–1,0, e perguntas suas reaproveitando palavras da resposta dão perto de 0,6.
+- `normalize(text)`: minúsculas, sem acentos, só letras, números e espaços. "Pingo, Que HORAS são?" vira "pingo que horas sao".
+- `looks_like_echo(heard, spoken)`: proporção das palavras ouvidas que aparecem na fala do Pingo.
+- `_words(text)`: tira números da comparação, porque o Google reescreve ("14:05" vira "2:05 da tarde").
+- `is_stop_command(heard, assistant_name)`: remove o nome do começo ("Pingo, para" → "para") e confere na lista. "para o natal faltam quantos dias" **não** é comando, porque compara a frase inteira.
+
+#### [lip_sync.py](src/voice/lip_sync.py): classe `MouthFollower`
+
+Transforma volume em abertura de boca (0 a 1). Um por fala.
+- `_peak`: o volume mais alto recente, que baixa devagar (`PEAK_DECAY`). A escala se adapta a cada voz.
+- `update(level)`:
+  - abaixo de `SILENCE`, a boca fecha (pausas entre palavras);
+  - `level / (peak * 0.6)`: com 60% do pico, a boca já abre toda;
+  - abre na hora (sílabas são rápidas) e fecha aos poucos (`FALL`), para não tremer.
+
+### 4.4 [src/assistant/](src/assistant/): as regras (sem Qt, reaproveitável)
+
+#### [state.py](src/assistant/state.py): `AssistantState`
+
+- `IDLE`: esperando.
+- `THINKING`: recebeu pergunta e a resposta ainda não saiu (agente pensando **ou** voz sendo gerada).
+- `SPEAKING`: o som está saindo.
+
+#### [service.py](src/assistant/service.py): `AssistantListener` e `AssistantService`
+
+**`AssistantListener`**: a "lista de avisos" que o serviço dá. Cada método é vazio; quem exibe sobrescreve o que precisa. São chamados **nas threads do serviço**.
+- `on_user_message(text)`: mostrar a mensagem do usuário.
+- `on_state_changed(state)`: novo estado.
+- `on_answer(text)`: resposta para mostrar (com voz, chega quando o som começa).
+- `on_notice(text)`: recado que não é resposta (erro de microfone, erro do agente).
+- `on_mouth(openness)`: abertura da boca, ~23 vezes por segundo.
+- `on_listening_changed(enabled)`: a escuta ligou ou desligou.
+
+**`AssistantService`**, atributos do `__init__`:
+- `_state`: estado atual.
+- `_pingo`: o agente, criado na primeira pergunta e já dentro do loop.
+- `_speech_pending`: resposta esperando o áudio ficar pronto.
+- `_speech_cancel`: o `Event` da última fala pedida.
+- `_playing`: o `Event` da fala cujo **som está saindo agora** (`None` = calado). Guardar o `Event` em vez de um `True/False` evita que o aviso atrasado de uma fala antiga mexa na atual.
+- `_spoken_text` / `_spoken_until`: o que ele falou e até quando ainda pode chegar eco.
+- `_loop` + `_thread`: o loop asyncio que roda `run_forever` na thread `assistant`.
+- `_speech`: executor de 1 thread, então as falas ficam em fila, uma por vez.
+
+**API pública** (pode ser chamada de qualquer thread):
+- `start()`: sobe a thread e liga a escuta se ela estava ligada.
+- `listening_enabled` / `speaking_enabled`: leem a config (o menu usa para marcar as opções).
+- `send(text)`: mensagem digitada.
+- `interrupt()`: devolve `True` se havia algo para calar (e cala). Lê o estado direto, porque é só uma leitura e a interface precisa da resposta na hora para decidir o clique.
+- `set_listening(enabled)` / `set_speaking(enabled)`: as opções do menu.
+- `shutdown(timeout)`: encerra tudo (ver [3.6](#36-encerramento)).
+
+**Internos** (rodam na thread `assistant`):
+- `_call(func, *args)`: `loop.call_soon_threadsafe`, **o único jeito de entrar na thread do serviço**. Depois do `shutdown`, não faz nada.
+- `_set_state(state)`: só avisa se mudou de verdade.
+- `_on_user_message(text)`: se está falando, cancela a fala; avisa a mensagem; vai para THINKING; agenda `_ask`.
+- `async _ask(text)`: chama o agente. Se der erro: IDLE e o recado `AGENT_ERROR`. Se der certo: com voz, guarda em `_speech_pending`, cria um `Event` novo e manda `_speak` para a fila; sem voz, `_show_answer(answer, IDLE)`.
+- `_show_answer(text, state)`: muda o estado **antes** de mandar a resposta, para a interface já saber se é resposta falada ou só em texto.
+- `_show_pending_answer(state)`: mostra a resposta que esperava a voz. É chamada quando o som começa, quando a voz falha ou quando é cancelada antes do som (a resposta nunca se perde).
+- `async _finish_tasks()`: espera as tarefas em andamento (usado no `shutdown`).
+- `_speak(text, cancel)`: roda na thread `speech`. Cria um `MouthFollower` e chama `TextToSpeech.speak`. `on_start` e o fim voltam para a thread do serviço via `_call`. `on_level` vai **direto** para o listener: é só um número, e não precisa passar pela fila de decisões.
+- `_on_speech_started(text, cancel)`: se a fala já foi cancelada, ignora. Senão marca `_playing`, guarda o texto para o filtro de eco e mostra a resposta com estado SPEAKING.
+- `_on_speech_finished(cancel)`: se for a fala pedida por último, garante que a resposta apareceu; se for a que estava tocando, limpa `_playing`, abre a janela de eco de 3 s e volta para IDLE.
+- `_speaking` (propriedade): `_playing is not None`.
+- `_cancel_speech()`: dispara os `Event`s da fala pedida e da que está tocando.
+- `_stop_speech()`: cancela e mostra a resposta pendente em texto.
+- `_set_speaking(enabled)`: salva na config; ao desligar, cala na hora.
+- `_set_listening(enabled)`: salva, liga ou desliga o microfone e avisa.
+- `_start_listening()` / `_run_listener()`: a calibração demora, então roda numa thread descartável. `on_text` e `on_error` do microfone também voltam pelo `_call`.
+- `_on_heard(text)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
+- `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
+- `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
+
+### 4.5 [src/desktop/](src/desktop/): só exibição (PySide6)
+
+#### [service_bridge.py](src/desktop/service_bridge.py): classe `ServiceBridge`
+
+Herda de `QObject` **e** de `AssistantListener`. Cada `on_...` só faz `sinal.emit(...)`. O pulo do gato: um sinal emitido em outra thread e conectado a um objeto da thread da interface chega **na fila da thread da interface** (conexão "queued"). Assim a tela nunca é mexida fora da thread dela. Nenhuma decisão aqui.
+
+#### [interface.py](src/desktop/interface.py): classe `Interface`
+
+A janela principal: um `QWidget` do tamanho do personagem. Balões e chat são janelas separadas, posicionadas por ela.
+
+- `__init__()`: ver [3.1](#31-inicialização-desktop). `_state` é só uma cópia do último estado avisado, usada para escolher a animação.
+- `load_gui()`: layout sem margens com o personagem; `adjustSize()` deixa a janela do tamanho dele.
+- `load_connections()`: todas as ligações de sinais. Note `chat.submitted → service.send` e `_events.mouth → character.set_mouth`: a interface não processa nada no meio.
+
+Posição das janelas:
+- `move_to_corner()`: personagem na posição salva (puxada para dentro da tela se o monitor mudou) ou no canto inferior direito. `availableGeometry()` desconta a barra de tarefas.
+- `place_chat()`: o mesmo para o chat (`chat_position` na config), com o canto inferior **esquerdo** como padrão.
+- `clamp_to_screen(window, pos)`: vale para qualquer janela (personagem ou chat). Usa o monitor onde está o **centro** dela e limita x e y para não sair da tela.
+- `save_position()` / `save_chat_position()`: fim do arraste, então salva.
+- `reset_position()`: "Voltar para o canto" devolve personagem e chat aos cantos padrão.
+
+Reações ao personagem e ao chat:
+- `on_character_clicked()`: ver [3.5](#35-clique-no-pingo).
+- `on_character_dragged(delta)`: `_drag_target` é a posição "desejada" sem limite. Se você arrasta para fora da tela e volta, o personagem não fica "deslocado" do mouse. Os balões vão junto; o chat não (é independente).
+- `on_chat_dragged(delta)`: a mesma lógica, com `_chat_drag_target`, para o chat.
+
+Avisos do serviço:
+- `show_user_message(text)`: sua mensagem vai **só para o chat** (`Speaker.USER`). Não aparece balão em cima do Pingo.
+- `on_state_changed(state)`: o mapa estado → tela.
+  - THINKING: "..." persistente em cima do Pingo, animação LISTENING, chat em "digitando..." com o campo desabilitado.
+  - SPEAKING: tira o "...", animação TALKING e liga a boca sincronizada.
+  - IDLE: tira o "...", desliga a boca, animação parada.
+- `say(message)`: fala do Pingo: balão em cima dele **e** mensagem no chat. Se estiver IDLE (resposta só em texto), usa a animação de fala enquanto o balão estiver aberto.
+- `on_dialogs_emptied()`: último balão sumiu e está IDLE, então volta à animação parada.
+
+Posição dos balões:
+- `position_dialogs()` / `_dialog_anchor()`: os balões partem do retângulo do personagem.
+- `_character_rect()`: `mapToGlobal` converte a posição do personagem para coordenadas da **tela** (os balões são janelas próprias, então precisam de coordenadas da tela).
+- `_screen_area()`: área útil do monitor atual.
+
+Menu:
+- `show_menu(global_pos)`: "Ouvir" e "Falar respostas" são opções marcáveis que chamam o serviço; depois "Voltar para o canto" e "Sair". `menu.exec(...)` bloqueia até escolher.
+
+#### [ui/character.py](src/desktop/ui/character.py): classe `Character`
+
+O personagem. Só desenha e informa o que o mouse fez.
+
+Sinais: `clicked`, `drag_moved(QPoint)` (o deslocamento), `drag_finished`, `menu_requested(QPoint)`. Ele **não** se move sozinho; quem move a janela é a `Interface`.
+
+Animações por estado:
+- `set_state(state)`: troca o arquivo do `QMovie` e toca; se o arquivo for inválido, usa a imagem estática.
+- `_animation_path(state)`: `<pasta>/<estado>.webp`, senão `idle.webp`, senão `None`. `dict.fromkeys(...)` evita procurar `idle` duas vezes.
+- `_on_frame_changed()`: cada quadro novo vira `_pixmap` redimensionado. Durante a boca sincronizada, ignora (quem escolhe o quadro é a voz).
+- `load_static_image()`: fallback; se a imagem também faltar, levanta exceção (é um erro de instalação, não algo para esconder).
+
+Boca sincronizada:
+- `start_lip_sync()`: carrega os quadros (uma vez) e passa a ignorar a animação do estado. Sorteia quando piscar.
+- `set_mouth(openness)`: guarda a abertura (limitada entre 0 e 1) e redesenha.
+- `stop_lip_sync()`: volta ao quadro atual da animação.
+- `_show_mouth()`: escolhe o quadro: `round(openness * (níveis - 1))`. Somar `levels` usa a mesma boca com os olhos fechados (piscada de 0,15 s).
+- `_load_lipsync_frames()`: lê os 16 quadros de `lipsync.webp` com `QImageReader` (8 aberturas de boca, depois as mesmas 8 piscando). Se faltar, só avisa no console: a boca não acompanha, o resto funciona.
+
+Balanço ao clicar:
+- `shake()`: reinicia a `QVariantAnimation` de 0 a 1.
+- `_on_rock_step(t)`: seno amortecido: `ROCK_MAX_ANGLE * exp(-DAMPING * t) * sin(2π * SWINGS * t)`. Começa forte e vai morrendo, como um pêndulo.
+- `_on_rock_finished()`: zera o ângulo.
+- `paintEvent()`: gira em torno de um ponto perto da base (`ROCK_PIVOT_Y`), desloca para o lado (`roll`, como se a base redonda rolasse) e sobe um pouquinho com a boca aberta (`MOUTH_BOB`).
+
+Mouse:
+- `self._drag = DragDetector(self)`: quem entende clique e arraste é o [DragDetector](#uidrag_detectorpy-classe-dragdetector); o `Character` só repassa os sinais dele (`clicked`, `drag_moved`, `drag_finished`).
+- `contextMenuEvent`: botão direito vira `menu_requested`.
+
+#### [ui/drag_detector.py](src/desktop/ui/drag_detector.py): classe `DragDetector`
+
+A lógica de mouse que antes ficava dentro do `Character`, agora reaproveitada pelo personagem e pelo cabeçalho do chat. É um *event filter*: `widget.installEventFilter(self)` faz os eventos de mouse do widget passarem por `eventFilter` antes de chegarem nele.
+- Apertou o botão esquerdo: guarda a posição (global, na tela).
+- Moveu: só vira arraste depois de `startDragDistance()` pixels (um clique com a mão tremendo continua clique) e emite `drag_moved` com o deslocamento.
+- Soltou: `drag_finished` se arrastou, `clicked` se não.
+- `return True` "consome" o evento; `False` deixa seguir normalmente.
+- Ele **não move** a janela: só avisa. Quem move (e limita na tela) é a `Interface`, igual para personagem e chat.
+
+#### [ui/dialog.py](src/desktop/ui/dialog.py): classe `Dialog`
+
+Um balão. É uma **janela própria** (assim a janela do personagem nunca muda de tamanho).
+- Só existe balão do Pingo (branco, texto escuro): as suas mensagens aparecem apenas no chat.
+- `closed(object)`: emitido com o próprio balão quando ele some.
+- `set_message(message)`: mede o texto com `QFontMetrics` (quebra de linha em `MAX_TEXT_WIDTH`) e calcula o tamanho do corpo. O `+2` evita uma quebra de linha extra por arredondamento.
+- `set_tail(direction, x)`: direção da seta e posição horizontal, limitada para não sair das curvas do balão.
+- `popup(persistent)`: mostra; se não for persistente, liga o timer de `dialog_duration` para sumir.
+- `hideEvent`: avisa `closed`.
+- `_update_geometry`, `_body_rect`, `_layout_label`: tamanho da janela = corpo + seta + borda + sombra; com a seta para cima, o corpo desce.
+- `_bubble_path()`: retângulo arredondado + triângulo, unidos (`united`) para formar um contorno só.
+- `paintEvent()`: sombra deslocada "chapada" (estilo cartoon), depois o balão com borda.
+
+#### [ui/dialog_stack.py](src/desktop/ui/dialog_stack.py): classe `DialogStack`
+
+Cuida de vários balões ao mesmo tempo.
+- `push(message, anchor, screen, persistent)`: cria o balão, descarta os mais antigos se passar de `max_dialogs` e reorganiza. Devolve o balão (a interface guarda o "..." para tirá-lo depois).
+- `remove(dialog)`: tira um balão específico (o "...").
+- `layout(anchor, screen)`: o algoritmo principal.
+  - Decide se a pilha vai acima ou abaixo do personagem, conforme o espaço.
+  - Só o mais recente tem seta, apontando para o personagem.
+  - Empilha do mais recente para o mais antigo; o que não couber na tela é descartado (o mais recente sempre aparece).
+  - `if not dialog.isVisible(): popup(...)`: só balões novos começam o timer; os antigos mantêm o tempo que já tinham.
+- `_centered_x`: centralizado no personagem sem sair pelas laterais.
+- `_discard`: tira sem reorganizar (usado no meio de um layout).
+- `_on_dialog_closed`: um balão sumiu pelo timer, então reorganiza ou emite `emptied`.
+
+#### [ui/chat.py](src/desktop/ui/chat.py): classe `Chat`
+
+A janela de conversa estilo WhatsApp: cabeçalho azul (avatar, nome, "online"/"digitando...", X), mensagens no meio e campo de texto embaixo. Só exibe e emite sinais; quem abre, fecha e posiciona é a `Interface`.
+
+Sinais: `submitted(str)` (Enter ou ➤), `close_requested` (X), `drag_moved(QPoint)` e `drag_finished` (arraste pelo cabeçalho).
+
+- `__init__(config)`: janela sem moldura, transparente e de tamanho fixo. O painel branco arredondado é desenhado no `paintEvent` (janela transparente não pinta o fundo pelo stylesheet). As margens do layout deixam espaço para a borda e a sombra.
+- `add_message(text, speaker)`: cria um `_MessageBubble` e o coloca numa linha com um espaço elástico (`addStretch`) do lado oposto. Por isso as suas ficam à direita e as do Pingo à esquerda. `insertLayout(count() - 1, ...)` insere antes do espaço elástico final, que mantém as mensagens no topo enquanto são poucas.
+- `set_busy(busy)`: "digitando..." no cabeçalho, campo e botão desabilitados; ao terminar, devolve o foco ao campo.
+- `show_and_focus()`: `activateWindow()` é necessário porque janela `Tool` sem moldura não recebe teclado sozinha.
+- `_build_header()`: o avatar, o nome e o status recebem `WA_TransparentForMouseEvents`, então arrastar por cima deles arrasta a janela. O X é um botão, que recebe os próprios cliques (não arrasta). `DragDetector(header)`: só o cabeçalho arrasta, para não atrapalhar a seleção de texto nas mensagens.
+- `_build_messages()`: `QScrollArea` com a lista. `rangeChanged → setValue(maximum)`: sempre que entra mensagem nova (o conteúdo cresce), rola até o fim. Começa com "Diga oi para o Pingo! 👋", que some na primeira mensagem.
+- `_build_input()`: campo arredondado e botão redondo ➤; os dois chamam `_submit`.
+- `_avatar_pixmap(size)`: a imagem do Pingo dentro de um círculo branco.
+- `_submit()`: ignora texto vazio, limpa o campo e emite `submitted`.
+- `paintEvent()`: sombra deslocada, painel branco, cabeçalho azul (o mesmo contorno, cortado com `setClipRect` na altura do cabeçalho) e a borda escura por cima de tudo.
+
+**Classe `_MessageBubble`**: uma mensagem (texto e horário `HH:MM`). Cada lado tem as próprias cores e um canto menos arredondado do lado de quem fala, lembrando a pontinha do balão do WhatsApp. `setMaximumWidth` mais `setWordWrap` fazem o texto quebrar em várias linhas. `TextSelectableByMouse` permite copiar a resposta.
+
+#### [ui/character_state.py](src/desktop/ui/character_state.py)
+
+`CharacterState` (IDLE, TALKING, LISTENING): qual **animação** o personagem toca. O nome vira o arquivo: `LISTENING` → `assets/character/listening.webp`. Fica na UI porque é detalhe de exibição. Não confunda com `AssistantState` (o que o assistente está **fazendo**): a `Interface` traduz um no outro (THINKING → animação LISTENING).
+
+#### [ui/speaker.py](src/desktop/ui/speaker.py) e [ui/tail_direction.py](src/desktop/ui/tail_direction.py)
+
+Enums simples: `Speaker` (PINGO, USER) diz de quem é a mensagem no chat (cor e lado); `TailDirection` (DOWN, UP, NONE) diz para onde a seta aponta.
+
+### 4.6 Assets
+
+- `assets/assistant.png`: imagem estática de reserva.
+- `assets/character/idle.webp`, `talking.webp`, `listening.webp`: uma animação por `CharacterState`.
+- `assets/character/lipsync.webp`: **não** é tocado em sequência. É um "atlas" de 16 quadros que o `Character` escolhe pelo volume da voz.
+
+---
+
+## 5. Exemplo completo, linha do tempo
+
+Você fala "que horas são?" com "Ouvir" e "Falar respostas" ligados:
+
+| Tempo | Onde | O que acontece |
+|---|---|---|
+| 0,0 s | thread de escuta | você termina a frase; o áudio vai para o Google |
+| ~0,8 s | thread de escuta → `_call` | `on_text("que horas são?")` |
+| | thread `assistant` | `_on_heard`: não está falando, não está pensando → `_on_user_message` |
+| | thread Qt | sua mensagem no chat, "..." em cima do Pingo, animação de pensando |
+| | thread `assistant` | `await pingo.chat` → modelo chama `get_datetime("hora")` → "São 14:05!" |
+| ~2 s | thread `assistant` | voz ligada: `_speech_pending`, `_speak` vai para a fila |
+| | thread `speech` | edge-tts gera o áudio |
+| ~3 s | thread `speech` → `_call` | `on_start` → `_on_speech_started` → SPEAKING + resposta |
+| | thread Qt | "..." sai, balão e mensagem no chat aparecem **junto com o som**, a boca começa a seguir a voz |
+| ~4 s | thread `speech` → `_call` | fim → `_on_speech_finished` → IDLE; janela de eco de 3 s |
+| | thread Qt | animação parada; o balão some depois de `dialog_duration` |
+
+---
+
+## 6. Reaproveitando no CLI
+
+O CLI hoje usa só o `Pingo` (texto puro, `await pingo.chat`). Como nada fora de `src/desktop` depende de Qt, dá para ir além:
+
+**Voz no terminal, sem o serviço** (simples, sem interrupção):
+```python
+stt = SpeechToText()
+tts = TextToSpeech(voice=..., rate=..., pitch=...)
+texto = stt.listen_once()                   # bloqueia até você falar
+resposta = await pingo.chat(texto)
+await asyncio.to_thread(tts.speak, resposta)   # speak bloqueia; to_thread não trava o loop
+```
+
+**O `AssistantService` completo** (com interrupção, eco, estados): basta um listener que imprime.
+```python
+class TerminalListener(AssistantListener):
+    def on_user_message(self, text): print(f"Você: {text}")
+    def on_answer(self, text):       print(f"Pingo: {text}")
+    def on_notice(self, text):       print(f"Pingo: {text}")
+
+service = AssistantService(Config(), TerminalListener())
+service.start()
+while (linha := input()) != "sair":
+    service.send(linha)
+service.shutdown()
+```
+Os prints vêm das threads do serviço, o que num terminal não é problema (não há tela para proteger, como no Qt).
+
+---
+
+## 7. Pontos de atenção que encontrei escrevendo isto
+
+- **`SpeechToText.paused`**: não é mais usado (sobrou da versão que pausava a escuta enquanto falava).
+- **`ServiceBridge.listening_changed`**: o sinal existe, mas a `Interface` não o conecta. O menu lê a config toda vez que abre, então já mostra certo. Fica disponível para outra interface.
+- **Logs com `print`**: erros vão para o console (`[pingo]`, `[voz]`, `[config]`). Se um dia empacotar como `.exe` sem console, vale trocar por `logging` gravando num arquivo.
