@@ -2,11 +2,12 @@ import math
 import random
 import time
 
-from PySide6.QtWidgets import QLabel, QApplication
+from PySide6.QtWidgets import QLabel
 from PySide6.QtGui import QPixmap, QPainter, QMovie, QImageReader
 from PySide6.QtCore import Signal, Qt, QPoint, QVariantAnimation
 
-from src.core.character_state import CharacterState
+from src.desktop.ui.character_state import CharacterState
+from src.desktop.ui.drag_detector import DragDetector
 
 class Character(QLabel):
     clicked = Signal()
@@ -22,10 +23,8 @@ class Character(QLabel):
     ROCK_PIVOT_Y = 0.9        # ponto de giro: 0 = topo, 1 = base da imagem
     ROCK_ROLL = 0.25          # quanto ele "rola" para o lado ao inclinar
 
-    # Sincronia da boca com a voz (lipsync.webp: 1ª metade olhos abertos, 2ª metade piscando)
+    # Boca acompanhando a voz (lipsync.webp: 1ª metade olhos abertos, 2ª metade piscando)
     LIPSYNC_FILE = "lipsync.webp"
-    MOUTH_SILENCE = 0.008     # volume abaixo disso = boca fechada (pausas entre palavras)
-    MOUTH_FALL = 0.45         # quanto a boca fecha por trecho (~43 ms): abre na hora, fecha suave
     MOUTH_BOB = 0.02          # quanto ele "pula" (fração da altura) com a boca toda aberta
     BLINK_EVERY_S = (2.5, 5.0)
     BLINK_S = 0.15
@@ -35,9 +34,11 @@ class Character(QLabel):
         self.config = config
         self.setAlignment(Qt.AlignCenter)
 
-        self._press_pos = None
-        self._last_pos = None
-        self._dragging = False
+        # Clique e arraste: o DragDetector interpreta o mouse; aqui só repassamos os sinais
+        self._drag = DragDetector(self)
+        self._drag.clicked.connect(self.clicked)
+        self._drag.drag_moved.connect(self.drag_moved)
+        self._drag.drag_finished.connect(self.drag_finished)
 
         self._pixmap = None
         self._angle = 0.0  # inclinação atual em graus
@@ -61,7 +62,6 @@ class Character(QLabel):
         self._lipsync_frames = None   # carregado na primeira fala
         self._lip_syncing = False
         self._mouth = 0.0             # abertura atual da boca (0 a 1)
-        self._voice_peak = 0.0        # volume mais alto recente, para a escala se adaptar à voz
         self._next_blink = 0.0
         self._blink_until = 0.0
 
@@ -126,20 +126,14 @@ class Character(QLabel):
         if self._load_lipsync_frames():
             self._lip_syncing = True
             self._mouth = 0.0
-            self._voice_peak = 0.12  # volume típico de pico da voz; se ajusta sozinho
             self._next_blink = time.monotonic() + random.uniform(*self.BLINK_EVERY_S)
             self._show_mouth()
 
-    def set_mouth(self, level):
-        """level: volume do trecho de voz tocando agora (0 a 1)."""
+    def set_mouth(self, openness):
+        """openness: abertura da boca, de 0 (fechada) a 1 (toda aberta)."""
         if not self._lip_syncing:
             return
-        self._voice_peak = max(level, self._voice_peak * 0.995)
-        target = 0.0
-        if level > self.MOUTH_SILENCE:
-            target = min(1.0, level / (self._voice_peak * 0.6))
-        # Abre na hora (as sílabas são rápidas), mas fecha aos poucos para não tremer
-        self._mouth = target if target > self._mouth else self._mouth * self.MOUTH_FALL + target * (1 - self.MOUTH_FALL)
+        self._mouth = max(0.0, min(1.0, openness))
         self._show_mouth()
 
     def stop_lip_sync(self):
@@ -224,34 +218,6 @@ class Character(QLabel):
             self._pixmap,
         )
         p.end()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._press_pos = event.globalPosition().toPoint()
-            self._last_pos = self._press_pos
-            self._dragging = False
-
-    def mouseMoveEvent(self, event):
-        if self._press_pos is None or not (event.buttons() & Qt.LeftButton):
-            return
-        pos = event.globalPosition().toPoint()
-        
-        if not self._dragging:
-            if (pos - self._press_pos).manhattanLength() < QApplication.startDragDistance():
-                return
-            self._dragging = True
-        self.drag_moved.emit(pos - self._last_pos)
-        self._last_pos = pos
-
-    def mouseReleaseEvent(self, event):
-        if event.button() != Qt.LeftButton or self._press_pos is None:
-            return
-        if self._dragging:
-            self.drag_finished.emit()
-        else:
-            self.clicked.emit()
-        self._press_pos = None
-        self._dragging = False
 
     def contextMenuEvent(self, event):
         self.menu_requested.emit(event.globalPos())

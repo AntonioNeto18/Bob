@@ -2,7 +2,7 @@ from enum import Enum, auto
 
 
 class Speaker(Enum):
-    """Quem está falando num balão: muda o visual e se ele tem setinha."""
+    """Quem mandou uma mensagem no chat: muda a cor e o lado da conversa."""
 
-    PINGO = auto()  # balão branco, com seta apontando para o Pingo
-    USER = auto()   # balão azul, sem seta (a mensagem é do usuário)
+    PINGO = auto()  # à esquerda, balão clarinho
+    USER = auto()   # à direita, balão azul

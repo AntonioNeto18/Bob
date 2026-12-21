@@ -1,22 +1,22 @@
 from PySide6.QtCore import QObject, QRect, Signal
 
 from src.desktop.ui.dialog import Dialog
-from src.desktop.ui.speaker import Speaker
 from src.desktop.ui.tail_direction import TailDirection
 
 
 class DialogStack(QObject):
-    """Pilha de balões de fala em volta do personagem.
+    """Pilha de balões de fala do Pingo em volta do personagem.
+
+    (As mensagens do usuário não viram balão: aparecem só na janela de chat.)
 
     Regras:
-    - o balão mais recente fica colado ao personagem; só ele pode ter seta,
-      e só se for uma fala do Pingo;
+    - o balão mais recente fica colado ao personagem e só ele tem seta;
     - os mais antigos se afastam dele (para cima, ou para baixo se a pilha
       estiver embaixo do personagem);
     - passou de `max_dialogs` ou da borda da tela, o mais antigo sai;
     - cada balão some sozinho pelo próprio timer, e a pilha se reorganiza.
 
-    A pilha não sabe onde o personagem está: quem informa é a Main,
+    A pilha não sabe onde o personagem está: quem informa é a Interface,
     passando o retângulo dele (em coordenadas da tela) em push() e layout().
     """
 
@@ -35,15 +35,15 @@ class DialogStack(QObject):
     def __len__(self):
         return len(self._dialogs)
 
-    # --- API usada pela Main ---------------------------------------------
+    # --- API usada pela Interface ----------------------------------------
 
-    def push(self, message, anchor, screen, speaker=Speaker.PINGO, persistent=False):
+    def push(self, message, anchor, screen, persistent=False):
         """Cria um balão com a mensagem e reorganiza a pilha em volta de `anchor`.
 
         persistent=True: o balão não some sozinho; tire com remove().
         Retorna o balão criado.
         """
-        dialog = Dialog(self.config, speaker)
+        dialog = Dialog(self.config)
         dialog.set_message(message)
         dialog.closed.connect(self._on_dialog_closed)
         dialog.persistent = persistent
@@ -72,8 +72,7 @@ class DialogStack(QObject):
             return
 
         newest = self._dialogs[-1]
-        has_tail = newest.speaker is Speaker.PINGO  # só a fala do Pingo aponta para ele
-        newest.set_tail(TailDirection.DOWN if has_tail else TailDirection.NONE)  # altura final antes de medir
+        newest.set_tail(TailDirection.DOWN)  # altura final (com a seta) antes de medir
         above = anchor.top() - newest.height() >= screen.top()
         direction = TailDirection.DOWN if above else TailDirection.UP
 
@@ -81,7 +80,7 @@ class DialogStack(QObject):
         overflow = []
         for i, dialog in enumerate(reversed(self._dialogs)):  # do mais recente ao mais antigo
             x = self._centered_x(dialog, anchor, screen)
-            if i == 0 and has_tail:
+            if i == 0:
                 dialog.set_tail(direction, anchor.center().x() - x)  # seta aponta para o personagem
             else:
                 dialog.set_tail(TailDirection.NONE)

@@ -2,18 +2,14 @@ from PySide6.QtWidgets import QWidget, QLabel
 from PySide6.QtGui import QPainter, QPainterPath, QPolygonF, QColor, QPen, QFont, QFontMetrics
 from PySide6.QtCore import QTimer, Qt, QRect, QRectF, QPointF, Signal
 
-from src.desktop.ui.speaker import Speaker
 from src.desktop.ui.tail_direction import TailDirection
 
 
 class Dialog(QWidget):
     """Balão de fala estilo cartoon: contorno, sombra e setinha.
 
-    O visual depende de quem fala (Speaker): o Pingo fala em balões brancos,
-    o usuário em balões azuis.
-
     O Dialog só sabe se desenhar e calcular o próprio tamanho.
-    Quem decide ONDE ele fica e para onde a seta aponta é a Main (set_tail).
+    Quem decide ONDE ele fica e para onde a seta aponta é a Interface (set_tail).
     """
 
     closed = Signal(object)  # emitido com o próprio Dialog quando ele some (timer ou hide())
@@ -29,18 +25,13 @@ class Dialog(QWidget):
     SHADOW_OFFSET = 4
     BORDER_COLOR = QColor("#2a2f55")
     SHADOW_COLOR = QColor(0, 0, 0, 45)
-    # (preenchimento, texto) por quem fala
-    COLORS = {
-        Speaker.PINGO: (QColor("white"), QColor("#2a2f55")),
-        Speaker.USER: (QColor("#5b78f0"), QColor("white")),  # o azul do próprio Pingo
-    }
+    FILL_COLOR = QColor("white")
+    TEXT_COLOR = QColor("#2a2f55")
 
-    def __init__(self, config, speaker: Speaker = Speaker.PINGO):
+    def __init__(self, config):
         super().__init__()
         self.config = config
-        self.speaker = speaker
         self.persistent = False  # True: não some sozinho (definido por quem cria o balão)
-        self._fill_color, text_color = self.COLORS[speaker]
 
         self.setWindowFlags(
             Qt.FramelessWindowHint |
@@ -60,13 +51,13 @@ class Dialog(QWidget):
         self.label.setFont(font)
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setWordWrap(True)
-        self.label.setStyleSheet(f"color: {text_color.name()}; background: transparent;")
+        self.label.setStyleSheet(f"color: {self.TEXT_COLOR.name()}; background: transparent;")
 
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
 
-    # --- API usada pela Main ---------------------------------------------
+    # --- API usada pela Interface ----------------------------------------
 
     def set_message(self, message):
         """Troca o texto e redimensiona o balão para caber nele."""
@@ -156,6 +147,6 @@ class Dialog(QWidget):
         pen = QPen(self.BORDER_COLOR, self.BORDER)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
-        p.setBrush(self._fill_color)
+        p.setBrush(self.FILL_COLOR)
         p.drawPath(path)
         p.end()
