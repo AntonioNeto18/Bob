@@ -2,9 +2,9 @@ import calendar
 from datetime import datetime, timedelta
 from typing import Literal, TypeAlias
 
-from src.agent.tools import pingo_tool
+from src.agent.tools import bob_tool
 
-# As funções com @pingo_tool são as que o modelo enxerga: o docstring (com "Args") vira a
+# As funções com @bob_tool são as que o modelo enxerga: o docstring (com "Args") vira a
 # descrição da ferramenta. A lógica fica nas funções com "_", que podem ser testadas direto.
 
 WEEKDAYS: list[str] = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
@@ -19,7 +19,7 @@ DATE_FORMATS: list[str] = ["%Y-%m-%d %H:%M", "%Y-%m-%d", "%d/%m/%Y %H:%M", "%d/%
 DateField: TypeAlias = Literal["completo", "data", "hora", "hora_exata", "dia", "mes", "ano", "dia_da_semana"]
 
 
-@pingo_tool
+@bob_tool
 def get_datetime(field: DateField = "completo") -> str:
     """Informa a data e/ou a hora atuais do computador do usuário.
 
@@ -31,7 +31,7 @@ def get_datetime(field: DateField = "completo") -> str:
     return _describe(datetime.now(), field)
 
 
-@pingo_tool
+@bob_tool
 def calculate_datetime(years: int = 0, months: int = 0, weeks: int = 0, days: int = 0,
                        hours: int = 0, minutes: int = 0, from_date: str = "") -> str:
     """Calcula uma data/hora somando ou subtraindo tempo. Use valores negativos para o passado.
@@ -50,7 +50,7 @@ def calculate_datetime(years: int = 0, months: int = 0, weeks: int = 0, days: in
     return _describe(result, "completo")
 
 
-@pingo_tool
+@bob_tool
 def days_between(target_date: str, from_date: str = "") -> str:
     """Conta quantos dias faltam até uma data (ou quantos dias se passaram desde ela).
 

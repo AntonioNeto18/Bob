@@ -11,7 +11,7 @@ from src.desktop.ui.drag_detector import DragDetector
 from src.desktop.ui.speaker import Speaker
 
 INK: str = "#2a2f55"     # contorno e texto, o mesmo dos balões
-BLUE: str = "#5b78f0"    # o azul do Pingo
+BLUE: str = "#5b78f0"    # o azul do Bob
 FONT_FAMILY: str = "Segoe UI"
 
 
@@ -44,7 +44,7 @@ class Chat(QWidget):
     HEADER_HEIGHT: int = 58
     BUBBLE_MAX_WIDTH: int = 230
     PLACEHOLDER: str = "Escreva uma mensagem..."
-    PLACEHOLDER_BUSY: str = "O Pingo está pensando..."
+    PLACEHOLDER_BUSY: str = "O Bob está pensando..."
 
     def __init__(self, config: Config) -> None:
         """Monta a janela com cabeçalho, lista de mensagens e campo de texto."""
@@ -85,11 +85,11 @@ class Chat(QWidget):
             row.addWidget(bubble)
         else:
             row.addWidget(bubble)
-            row.addStretch(1)   # do Pingo à esquerda
+            row.addStretch(1)   # do Bob à esquerda
         self._list.insertLayout(self._list.count() - 1, row)  # antes do espaço elástico do fim
 
     def set_busy(self, busy: bool) -> None:
-        """Mostra "digitando..." e desabilita o campo enquanto o Pingo pensa."""
+        """Mostra "digitando..." e desabilita o campo enquanto o Bob pensa."""
         self._status.setText("digitando..." if busy else "online")
         self._input.setEnabled(not busy)
         self._send.setEnabled(not busy)
@@ -121,7 +121,7 @@ class Chat(QWidget):
 
         names: QVBoxLayout = QVBoxLayout()
         names.setSpacing(0)
-        name: QLabel = QLabel(self.config.get("assistant_name", "Pingo"))
+        name: QLabel = QLabel(self.config.get("assistant_name", "Bob"))
         name.setFont(_font(16, QFont.Weight.Bold))
         name.setStyleSheet("color: white;")
         self._status = QLabel("online")
@@ -171,7 +171,7 @@ class Chat(QWidget):
         self._list.setContentsMargins(12, 12, 12, 12)
         self._list.setSpacing(8)
 
-        self._empty_hint = QLabel("Diga oi para o Pingo! 👋")
+        self._empty_hint = QLabel("Diga oi para o Bob! 👋")
         self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_hint.setFont(_font(14))
         self._empty_hint.setStyleSheet("color: #8a90b0;")
@@ -222,7 +222,7 @@ class Chat(QWidget):
         return box
 
     def _avatar_pixmap(self, size: int) -> QPixmap:
-        """Desenha o Pingo dentro de um círculo branco."""
+        """Desenha o Bob dentro de um círculo branco."""
         result: QPixmap = QPixmap(size, size)
         result.fill(Qt.GlobalColor.transparent)
         p: QPainter = QPainter(result)
@@ -283,12 +283,12 @@ class Chat(QWidget):
 
 
 class _MessageBubble(QFrame):
-    """Uma mensagem do chat: texto e horário. Azul se for sua, clarinha se for do Pingo."""
+    """Uma mensagem do chat: texto e horário. Azul se for sua, clarinha se for do Bob."""
 
     # fundo, cor do texto, cor do horário e canto "achatado"
     STYLES: dict[Speaker, tuple[str, str, str, str]] = {
         Speaker.USER: (BLUE, "white", "#dfe6ff", "border-bottom-right-radius: 4px;"),
-        Speaker.PINGO: ("#eef1fb", INK, "#8a90b0", "border-bottom-left-radius: 4px;"),
+        Speaker.BOB: ("#eef1fb", INK, "#8a90b0", "border-bottom-left-radius: 4px;"),
     }
 
     def __init__(self, text: str, speaker: Speaker, max_width: int) -> None:

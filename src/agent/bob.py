@@ -13,7 +13,7 @@ from src.config import Config
 set_tracing_disabled(True)
 
 
-class Pingo:
+class Bob:
     """O agente: modelo do Groq, personalidade, ferramentas e memória da conversa. Sem Qt."""
 
     def __init__(self, config: Config) -> None:
@@ -22,7 +22,7 @@ class Pingo:
 
         self.api_key: str = self._load_api_key()  # Chave da API do Groq
 
-        self.name: str = config.get("assistant_name", "Pingo")  # Nome do agente
+        self.name: str = config.get("assistant_name", "Bob")  # Nome do agente
         self.instruction: str = self._load_instruction()  # Instrução atual do agente
         self.model: str = self.config.get("model", "openai/gpt-oss-20b")  # Modelo de linguagem usado pelo agente
         self.tools: list[Tool] = self._load_tools()  # Ferramentas do agente
@@ -39,7 +39,7 @@ class Pingo:
         # Caminho fixo na raiz do projeto, não na pasta de onde se rodou; sem arquivo, a memória fica só na RAM
         memory_file: Path | str = self.config.path("memory_file") or ":memory:"
         self.session: SQLiteSession = SQLiteSession(
-            "pingo_memory",
+            "bob_memory",
             memory_file,
             session_settings=SessionSettings(limit=self.config.get("memory_limit", 20)),
         )

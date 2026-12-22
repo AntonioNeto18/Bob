@@ -5,7 +5,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from src.agent.pingo import Pingo
+from src.agent.bob import Bob
 from src.assistant.state import AssistantState
 from src.config import Config
 from src.voice.interruption import is_stop_command, looks_like_echo
@@ -28,10 +28,10 @@ class AssistantListener:
         """Avisa que o assistente mudou de estado."""
 
     def on_answer(self, text: str) -> None:
-        """Entrega a resposta do Pingo para mostrar (com voz, quando o som começa)."""
+        """Entrega a resposta do Bob para mostrar (com voz, quando o som começa)."""
 
     def on_notice(self, text: str) -> None:
-        """Entrega um recado do Pingo que não é resposta, como um erro no microfone."""
+        """Entrega um recado do Bob que não é resposta, como um erro no microfone."""
 
     def on_mouth(self, openness: float) -> None:
         """Informa a abertura da boca (0 a 1) enquanto ele fala."""
@@ -41,7 +41,7 @@ class AssistantListener:
 
 
 class AssistantService:
-    """O "cérebro" do Pingo: conversa com o agente, voz e interrupções. Sem Qt.
+    """O "cérebro" do Bob: conversa com o agente, voz e interrupções. Sem Qt.
 
     Os métodos públicos podem ser chamados de qualquer thread; os avisos saem pelo
     AssistantListener. Por dentro, todas as decisões rodam numa única thread (a do loop
@@ -59,7 +59,7 @@ class AssistantService:
         self._listener: AssistantListener = listener
 
         self._state: AssistantState = AssistantState.IDLE
-        self._pingo: Pingo | None = None                  # criado na primeira pergunta, já dentro do loop
+        self._bob: Bob | None = None                  # criado na primeira pergunta, já dentro do loop
         self._speech_pending: str | None = None           # resposta esperando o áudio ficar pronto
         self._speech_cancel: threading.Event | None = None  # Event da última fala pedida
         self._playing: threading.Event | None = None      # Event da fala cujo som está saindo agora
@@ -101,7 +101,7 @@ class AssistantService:
         self._call(self._on_user_message, text)
 
     def interrupt(self) -> bool:
-        """Cala o Pingo e diz se havia algo para interromper."""
+        """Cala o Bob e diz se havia algo para interromper."""
         busy: bool = self._speaking or self._speech_pending is not None
         if busy:
             self._call(self._stop_speech)
@@ -160,11 +160,11 @@ class AssistantService:
     async def _ask(self, text: str) -> None:
         """Pergunta ao agente e encaminha a resposta para a voz ou direto para a tela."""
         try:
-            if self._pingo is None:
-                self._pingo = Pingo(self._config)  # pode falhar (ex.: falta GROQ_API_KEY)
-            answer: str = await self._pingo.chat(text)
+            if self._bob is None:
+                self._bob = Bob(self._config)  # pode falhar (ex.: falta GROQ_API_KEY)
+            answer: str = await self._bob.chat(text)
         except Exception as e:
-            print(f"[pingo] {type(e).__name__}: {e}")
+            print(f"[bob] {type(e).__name__}: {e}")
             self._set_state(AssistantState.IDLE)
             self._listener.on_notice(self.AGENT_ERROR)
             return
@@ -282,11 +282,11 @@ class AssistantService:
         """Decide o que fazer com a frase ouvida: eco, comando de parar, interrupção ou pergunta."""
         if self._speech_pending is not None or self._in_echo_window():
             # Escutando durante a própria fala: é você interrompendo ou é eco?
-            if is_stop_command(text, self._config.get("assistant_name", "Pingo")):
+            if is_stop_command(text, self._config.get("assistant_name", "Bob")):
                 self._stop_speech()  # "para", "chega"...: só cala
                 return
             if self._config.get("echo_filter", True) and looks_like_echo(text, self._spoken_text):
-                return  # o microfone pegou a voz do próprio Pingo
+                return  # o microfone pegou a voz do próprio Bob
             self._stop_speech()  # é você: para de falar e escuta a pergunta nova
         if self._state == AssistantState.THINKING:
             return  # ainda respondendo a pergunta anterior

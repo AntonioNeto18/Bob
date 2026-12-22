@@ -15,7 +15,7 @@ from src.desktop.ui.speaker import Speaker
 
 
 class Interface(QWidget):
-    """Janela do Pingo: só exibe e posiciona. As decisões ficam no AssistantService."""
+    """Janela do Bob: só exibe e posiciona. As decisões ficam no AssistantService."""
 
     def __init__(self) -> None:
         """Cria o personagem, os balões, o chat e liga tudo ao serviço."""
@@ -27,7 +27,7 @@ class Interface(QWidget):
 
         self._drag_target: QPoint | None = None        # posição "desejada" do personagem durante o arraste
         self._chat_drag_target: QPoint | None = None   # idem, da janela de chat
-        self._thinking: Dialog | None = None           # balão "..." enquanto o Pingo pensa
+        self._thinking: Dialog | None = None           # balão "..." enquanto o Bob pensa
         self._state: AssistantState = AssistantState.IDLE  # último estado avisado pelo serviço
 
         self._events: ServiceBridge = ServiceBridge()  # avisos do serviço, já na thread da interface
@@ -134,7 +134,7 @@ class Interface(QWidget):
     # --- Reações ao personagem e ao chat -----------------------------------
 
     def on_character_clicked(self) -> None:
-        """Abre ou fecha o chat, ou só interrompe o Pingo se ele estiver falando."""
+        """Abre ou fecha o chat, ou só interrompe o Bob se ele estiver falando."""
         self.character.shake()
         if self.service.interrupt():
             return
@@ -162,7 +162,7 @@ class Interface(QWidget):
     # --- Avisos do serviço -------------------------------------------------
 
     def show_user_message(self, text: str) -> None:
-        """Mostra a mensagem do usuário só no chat, sem balão em cima do Pingo."""
+        """Mostra a mensagem do usuário só no chat, sem balão em cima do Bob."""
         self.chat.add_message(text, Speaker.USER)
 
     def on_state_changed(self, state: AssistantState) -> None:
@@ -187,9 +187,9 @@ class Interface(QWidget):
             self.character.set_state(CharacterState.IDLE)
 
     def say(self, message: str) -> None:
-        """Mostra a fala do Pingo num balão em cima dele e no chat."""
+        """Mostra a fala do Bob num balão em cima dele e no chat."""
         self.dialogs.push(message, *self._dialog_anchor())
-        self.chat.add_message(message, Speaker.PINGO)
+        self.chat.add_message(message, Speaker.BOB)
         if self._state == AssistantState.IDLE:
             self.character.set_state(CharacterState.TALKING)  # sem voz: "fala" enquanto o balão estiver aberto
 

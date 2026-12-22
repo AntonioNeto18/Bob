@@ -6,7 +6,7 @@ from src.desktop.ui.tail_direction import TailDirection
 
 
 class DialogStack(QObject):
-    """Pilha de balões de fala do Pingo em volta do personagem.
+    """Pilha de balões de fala do Bob em volta do personagem.
 
     (As mensagens do usuário não viram balão: aparecem só na janela de chat.)
 

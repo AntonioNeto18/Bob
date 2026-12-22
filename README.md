@@ -1,10 +1,10 @@
-# Pingo
+# Bob
 
-O Pingo é um mascote de companhia para a área de trabalho, feito em Python com PySide6 (Qt).
+O Bob é um mascote de companhia para a área de trabalho, feito em Python com PySide6 (Qt).
 Ele fica num cantinho da tela, por cima das outras janelas, sem moldura e com fundo transparente.
 
 <p align="center">
-  <img src="assets/character/idle.webp" alt="Pingo, uma gotinha azul com antena, respirando e piscando" width="180">
+  <img src="assets/character/idle.webp" alt="Bob, uma gotinha azul com antena, respirando e piscando" width="180">
 </p>
 
 ## Funcionalidades
@@ -13,7 +13,7 @@ Ele fica num cantinho da tela, por cima das outras janelas, sem moldura e com fu
 - Abre no canto inferior direito, sem ficar atrás da barra de tarefas
 - Arraste o personagem com o botão esquerdo; a posição é lembrada entre execuções
 - Ao clicar, ele balança e abre uma janela de chat estilo WhatsApp (canto inferior esquerdo, arrastável pelo cabeçalho); clicar de novo ou no X fecha
-- As respostas do Pingo também aparecem num balão de fala estilo cartoon em cima dele, que se ajusta ao texto, aparece acima ou abaixo conforme o espaço na tela e some sozinho; vários balões se empilham, com o mais recente colado ao personagem
+- As respostas do Bob também aparecem num balão de fala estilo cartoon em cima dele, que se ajusta ao texto, aparece acima ou abaixo conforme o espaço na tela e some sozinho; vários balões se empilham, com o mais recente colado ao personagem
 - Animações por estado: parado ele respira e pisca; pensando, olha para cima de um lado para o outro com a antena acesa; falando, a boca acompanha a voz
 - Voz: ouve pelo microfone e fala as respostas; dá para interromper clicando, falando por cima ou dizendo "para"
 - Menu no botão direito: **Ouvir**, **Falar respostas**, **Voltar para o canto** e **Sair**
@@ -54,7 +54,7 @@ As preferências ficam em `config.json`, na raiz do projeto. O arquivo é criado
 
 | Chave | Padrão | Descrição |
 |---|---|---|
-| `assistant_name` | `"Pingo"` | Nome do assistente, usado nas falas |
+| `assistant_name` | `"Bob"` | Nome do assistente, usado nas falas |
 | `assistant_image` | `"assets/assistant.png"` | Imagem estática do personagem (PNG com fundo transparente), usada quando não há animação |
 | `character_folder` | `"assets/character"` | Pasta com as animações de cada estado (veja abaixo) |
 | `size` | `200` | Tamanho do personagem em pixels |

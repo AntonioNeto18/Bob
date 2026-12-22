@@ -1,7 +1,7 @@
 import re
 import unicodedata
 
-# Sem cancelamento de eco de verdade, o microfone também capta a voz do próprio Pingo
+# Sem cancelamento de eco de verdade, o microfone também capta a voz do próprio Bob
 # (principalmente com caixas de som). Para ele não se interromper sozinho, comparamos
 # o que foi ouvido com o que ele está falando: se for parecido, é eco.
 
@@ -11,7 +11,7 @@ STOP_COMMANDS: set[str] = {
     "cala a boca", "cala boca", "espera", "stop", "ok obrigado", "obrigado",
 }
 
-# Fração das palavras ouvidas que também estão na fala do Pingo.
+# Fração das palavras ouvidas que também estão na fala do Bob.
 # Medido com transcrições reais: o eco fica entre 0,8 e 1,0; perguntas que reaproveitam
 # algumas palavras da resposta ("quantos dias faltam pro natal?") ficam perto de 0,6.
 ECHO_THRESHOLD: float = 0.75
@@ -25,8 +25,8 @@ def normalize(text: str) -> str:
 
 
 def looks_like_echo(heard: str, spoken: str, threshold: float = ECHO_THRESHOLD) -> bool:
-    """Diz se o que o microfone ouviu parece ser a própria fala do Pingo."""
-    # Limite: repetir quase palavra por palavra o que o Pingo disse também parece eco.
+    """Diz se o que o microfone ouviu parece ser a própria fala do Bob."""
+    # Limite: repetir quase palavra por palavra o que o Bob disse também parece eco.
     heard_words: list[str] = _words(heard)
     spoken_words: set[str] = set(_words(spoken))
     if not heard_words or not spoken_words:
@@ -40,10 +40,10 @@ def _words(text: str) -> list[str]:
     return [w for w in normalize(text).split() if not w.isdigit()]
 
 
-def is_stop_command(heard: str, assistant_name: str = "Pingo") -> bool:
-    """Diz se a frase só manda o Pingo calar, como "Pingo, para!" ou "chega"."""
+def is_stop_command(heard: str, assistant_name: str = "Bob") -> bool:
+    """Diz se a frase só manda o Bob calar, como "Bob, para!" ou "chega"."""
     words: list[str] = normalize(heard).split()
     name: str = normalize(assistant_name)
-    while words and words[0] == name:  # aceita "Pingo, para" e "para"
+    while words and words[0] == name:  # aceita "Bob, para" e "para"
         words.pop(0)
     return " ".join(words) in STOP_COMMANDS

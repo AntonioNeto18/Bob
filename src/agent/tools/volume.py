@@ -4,15 +4,15 @@ from typing import Any
 import comtypes
 from pycaw.pycaw import AudioUtilities
 
-from src.agent.tools import pingo_tool
+from src.agent.tools import bob_tool
 
-@pingo_tool
+@bob_tool
 def get_volume_level() -> str:
     """Verifica o nível de volume do sistema operacional e se o som está mudo."""
     return _describe(*_with_speakers(_read))
 
 
-@pingo_tool
+@bob_tool
 def set_volume_level(level: int) -> str:
     """Define o nível de volume do sistema operacional.
 

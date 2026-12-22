@@ -11,7 +11,7 @@ __pycache__/
 config.json
 .env
 
-# Memória das conversas do Pingo (histórico pessoal)
+# Memória das conversas do Bob (histórico pessoal)
 *.db
 *.db*
 

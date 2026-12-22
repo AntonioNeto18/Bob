@@ -2,10 +2,10 @@ from typing import Any
 
 import psutil
 
-from src.agent.tools import pingo_tool
+from src.agent.tools import bob_tool
 
 
-@pingo_tool
+@bob_tool
 def check_battery_status() -> str:
     """Verifica o status da bateria do computador do usuário: carga, se está na tomada e quanto tempo resta."""
     battery: Any = psutil.sensors_battery()
@@ -23,7 +23,7 @@ def check_battery_status() -> str:
     return text
 
 
-@pingo_tool
+@bob_tool
 def check_disk_space(drive: str = "") -> str:
     """Verifica o espaço em disco do computador do usuário.
 

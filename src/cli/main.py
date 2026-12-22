@@ -1,20 +1,20 @@
-# Conversa com o Pingo pelo terminal. Uso (na raiz do projeto): python -m src.cli.main
+# Conversa com o Bob pelo terminal. Uso (na raiz do projeto): python -m src.cli.main
 import asyncio
 
 from dotenv import load_dotenv
 
-from src.agent.pingo import Pingo
+from src.agent.bob import Bob
 from src.config import Config
 
 EXIT_COMMANDS: set[str] = {"sair", "exit", "quit"}
 
 
 async def main() -> None:
-    """Conversa com o Pingo no terminal até o usuário digitar "sair"."""
+    """Conversa com o Bob no terminal até o usuário digitar "sair"."""
     load_dotenv()  # carrega a GROQ_API_KEY do .env
-    pingo: Pingo = Pingo(Config())
+    bob: Bob = Bob(Config())
 
-    print("Converse com o Pingo! Digite 'sair' para encerrar.\n")
+    print("Converse com o Bob! Digite 'sair' para encerrar.\n")
 
     while True:
         try:
@@ -29,14 +29,14 @@ async def main() -> None:
             break
 
         try:
-            response: str = await pingo.chat(user_input)
+            response: str = await bob.chat(user_input)
         except Exception as e:  # erro de rede, chave inválida etc.: avisa e continua a conversa
             print(f"[erro] {type(e).__name__}: {e}\n")
             continue
 
-        print(f"Pingo: {response}\n")
+        print(f"Bob: {response}\n")
 
-    print("Pingo: Até logo! 👋")
+    print("Bob: Até logo! 👋")
 
 
 if __name__ == "__main__":

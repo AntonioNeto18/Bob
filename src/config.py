@@ -13,7 +13,7 @@ ASSETS_DIR: Path = BASE_DIR / "assets"
 
 # Só tipos serializáveis em JSON (str, int, bool...). Caminhos ficam como texto relativo.
 DEFAULTS: dict[str, Any] = {
-    "assistant_name": "Pingo",                       # nome do assistente
+    "assistant_name": "Bob",                       # nome do assistente
     "assistant_image": "assets/assistant.png",       # imagem estática (fallback)
     "character_folder": "assets/character",          # animações: <estado>.webp
     "size": 200,
@@ -23,10 +23,10 @@ DEFAULTS: dict[str, Any] = {
     "model": "openai/gpt-oss-20b",                    # modelo do agente
     "groq_base_url": "https://api.groq.com/openai/v1",  # URL base da API do Groq (compatível com OpenAI)
     "instruction_file": "src/agent/instructions.md",  # instrução do agente
-    "memory_file": "pingo_memory.db",                 # histórico da conversa (SQLite)
+    "memory_file": "bob_memory.db",                 # histórico da conversa (SQLite)
     "memory_limit": 20,                               # quantas mensagens do histórico vão para o modelo
     "speech_language": "pt-BR",                       # idioma do reconhecimento de voz
-    "tts_voice": "pt-BR-AntonioNeural",               # voz do Pingo (edge-tts --list-voices)
+    "tts_voice": "pt-BR-AntonioNeural",               # voz do Bob (edge-tts --list-voices)
     "tts_rate": "+20%",                               # velocidade: "+20%" mais rápido, "-10%" mais devagar
     "tts_pitch": "+15Hz",                             # tom: "+10Hz" mais agudo, "-10Hz" mais grave
     "listen_enabled": False,                          # menu "Ouvir"

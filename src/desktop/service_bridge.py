@@ -26,11 +26,11 @@ class ServiceBridge(QObject, AssistantListener):
         self.state_changed.emit(state)
 
     def on_answer(self, text: str) -> None:
-        """Repassa a resposta do Pingo para a interface."""
+        """Repassa a resposta do Bob para a interface."""
         self.answer.emit(text)
 
     def on_notice(self, text: str) -> None:
-        """Repassa um recado do Pingo para a interface."""
+        """Repassa um recado do Bob para a interface."""
         self.notice.emit(text)
 
     def on_mouth(self, openness: float) -> None:
