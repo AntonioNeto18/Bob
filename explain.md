@@ -203,6 +203,17 @@ As funções com `@bob_tool` são as que o modelo vê; os docstrings (com a seç
 - `_normalize_drive(drive)`: aceita "c", "C:", "c:\\" ou "C:/" e devolve "C:\\".
 - `_describe_drive`, `_format_size` (GB/TB), `_format_duration` (ex.: "1h05min").
 
+#### [tools/application.py](src/agent/tools/application.py): abrir, fechar e ver se um app está aberto
+
+- `open_application(name)`, `close_application(name, force)` e `is_application_running(name)`: as ferramentas. São `async` e rodam a parte lenta com `asyncio.to_thread`, para não travar o loop do serviço.
+- De onde vêm os apps: o Menu Iniciar do Windows. `START_APPS_SCRIPT` roda no PowerShell e devolve `Get-StartApps` (nome e AppID de todo app, inclusive os da Microsoft Store) e o alvo de cada atalho `.lnk`, que diz o executável dos programas comuns.
+- `_StartMenu`: guarda essa lista, porque lê-la leva 1–5 s. Ela é lida em segundo plano assim que o módulo é importado (`_preload`) e relida se um app não for encontrado e a lista tiver mais de `REFRESH_AFTER_S`.
+- `_find_app(name)`: primeiro troca o nome pelo apelido do config (`"apps"`, ex.: "calculadora" → "Calculator", útil porque o Windows pode estar em inglês); depois procura no Menu Iniciar; por fim aceita um apelido que aponte para um `.exe`. Se não achar, o erro sugere nomes parecidos (`difflib`).
+- `_match(query, apps)`: o app precisa ter todas as palavras pedidas; ganha o que tem menos palavras sobrando ("chrome" escolhe "Google Chrome", não "Chrome Remote Desktop"). Empate vira erro pedindo para o modelo perguntar qual.
+- `_make_app(...)`: abrir é sempre `os.startfile("shell:AppsFolder\\<AppID>")`, como clicar no Menu Iniciar. Para achar o processo, guarda o executável (programas comuns) ou a família do pacote (apps da Store).
+- `_processes(app)` / `_belongs(...)`: acham os processos do app pelo nome do executável ou, nos apps da Store, pela pasta `WindowsApps\<pacote>_..._<publicador>`. O próprio Bob nunca entra na lista.
+- `_close(name, force)`: `taskkill` **sem** `/F` pede para fechar, como clicar no X (o app pode perguntar se quer salvar); com `force` mata o processo. Espera até `CLOSE_TIMEOUT_S`. Processos em `PROTECTED` (explorer.exe, svchost.exe...) nunca são fechados.
+
 ### 4.3 [src/voice/](src/voice/): ouvir e falar (sem Qt, reaproveitável)
 
 #### [speech_to_text.py](src/voice/speech_to_text.py): classe `SpeechToText`

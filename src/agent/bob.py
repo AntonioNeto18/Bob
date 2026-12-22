@@ -5,6 +5,7 @@ from agents import Agent, OpenAIChatCompletionsModel, Runner, SessionSettings, S
 from agents.result import RunResult
 from openai import AsyncOpenAI
 
+from src.agent.tools.application import close_application, is_application_running, open_application
 from src.agent.tools.clock import calculate_datetime, days_between, get_datetime
 from src.agent.tools.volume import get_volume_level, set_volume_level
 from src.agent.tools.system import check_battery_status, check_disk_space
@@ -74,6 +75,7 @@ class Bob:
             get_datetime, calculate_datetime, days_between,
             get_volume_level, set_volume_level,
             check_battery_status, check_disk_space,
+            open_application, close_application, is_application_running,
         ]
 
     def _load_client(self) -> AsyncOpenAI:
