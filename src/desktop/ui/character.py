@@ -1,50 +1,59 @@
 import math
 import random
 import time
+from pathlib import Path
 
 from PySide6.QtWidgets import QLabel
-from PySide6.QtGui import QPixmap, QPainter, QMovie, QImageReader
+from PySide6.QtGui import QContextMenuEvent, QImage, QImageReader, QMovie, QPaintEvent, QPainter, QPixmap
 from PySide6.QtCore import Signal, Qt, QPoint, QVariantAnimation
 
+from src.config import Config
 from src.desktop.ui.character_state import CharacterState
 from src.desktop.ui.drag_detector import DragDetector
 
+
 class Character(QLabel):
-    clicked = Signal()
-    drag_moved = Signal(QPoint)        # deslocamento desde o último movimento
-    drag_finished = Signal()
-    menu_requested = Signal(QPoint)    # posição global do clique direito
+    """O personagem: desenha a animação do estado, a boca acompanhando a voz e o balanço.
+
+    Não se move sozinho: avisa clique, arraste e menu por sinais, e quem move é a Interface.
+    """
+
+    clicked: Signal = Signal()
+    drag_moved: Signal = Signal(QPoint)        # deslocamento desde o último movimento
+    drag_finished: Signal = Signal()
+    menu_requested: Signal = Signal(QPoint)    # posição global do clique direito
 
     # Ajustes do balanço
-    ROCK_DURATION_MS = 1400   # duração total
-    ROCK_MAX_ANGLE = 12.0     # inclinação máxima (graus) no primeiro balanço
-    ROCK_SWINGS = 3.0         # quantas idas e voltas completas
-    ROCK_DAMPING = 3.5        # quanto mais alto, mais rápido perde força
-    ROCK_PIVOT_Y = 0.9        # ponto de giro: 0 = topo, 1 = base da imagem
-    ROCK_ROLL = 0.25          # quanto ele "rola" para o lado ao inclinar
+    ROCK_DURATION_MS: int = 1400   # duração total
+    ROCK_MAX_ANGLE: float = 12.0   # inclinação máxima (graus) no primeiro balanço
+    ROCK_SWINGS: float = 3.0       # quantas idas e voltas completas
+    ROCK_DAMPING: float = 3.5      # quanto mais alto, mais rápido perde força
+    ROCK_PIVOT_Y: float = 0.9      # ponto de giro: 0 = topo, 1 = base da imagem
+    ROCK_ROLL: float = 0.25        # quanto ele "rola" para o lado ao inclinar
 
     # Boca acompanhando a voz (lipsync.webp: 1ª metade olhos abertos, 2ª metade piscando)
-    LIPSYNC_FILE = "lipsync.webp"
-    MOUTH_BOB = 0.02          # quanto ele "pula" (fração da altura) com a boca toda aberta
-    BLINK_EVERY_S = (2.5, 5.0)
-    BLINK_S = 0.15
+    LIPSYNC_FILE: str = "lipsync.webp"
+    MOUTH_BOB: float = 0.02        # quanto ele "pula" (fração da altura) com a boca toda aberta
+    BLINK_EVERY_S: tuple[float, float] = (2.5, 5.0)
+    BLINK_S: float = 0.15
 
-    def __init__(self, config):
+    def __init__(self, config: Config) -> None:
+        """Monta o personagem, as animações e o tratamento do mouse."""
         super().__init__()
-        self.config = config
-        self.setAlignment(Qt.AlignCenter)
+        self.config: Config = config
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         # Clique e arraste: o DragDetector interpreta o mouse; aqui só repassamos os sinais
-        self._drag = DragDetector(self)
+        self._drag: DragDetector = DragDetector(self)
         self._drag.clicked.connect(self.clicked)
         self._drag.drag_moved.connect(self.drag_moved)
         self._drag.drag_finished.connect(self.drag_finished)
 
-        self._pixmap = None
-        self._angle = 0.0  # inclinação atual em graus
+        self._pixmap: QPixmap | None = None
+        self._angle: float = 0.0  # inclinação atual em graus
 
         # Animação vai de 0 a 1; o ângulo é calculado em _on_rock_step
-        self._rock_anim = QVariantAnimation(self)
+        self._rock_anim: QVariantAnimation = QVariantAnimation(self)
         self._rock_anim.setStartValue(0.0)
         self._rock_anim.setEndValue(1.0)
         self._rock_anim.setDuration(self.ROCK_DURATION_MS)
@@ -52,31 +61,31 @@ class Character(QLabel):
         self._rock_anim.finished.connect(self._on_rock_finished)
 
         # Toca a animação do estado atual; cada quadro novo vira o self._pixmap
-        self._movie = QMovie(self)
-        self._movie.setCacheMode(QMovie.CacheAll)
+        self._movie: QMovie = QMovie(self)
+        self._movie.setCacheMode(QMovie.CacheMode.CacheAll)
         self._movie.frameChanged.connect(self._on_frame_changed)
 
-        size = self.config.get("size", 200)
+        size: int = self.config.get("size", 200)
         self.setFixedSize(size, size)
 
-        self._lipsync_frames = None   # carregado na primeira fala
-        self._lip_syncing = False
-        self._mouth = 0.0             # abertura atual da boca (0 a 1)
-        self._next_blink = 0.0
-        self._blink_until = 0.0
+        self._lipsync_frames: list[QPixmap] | None = None   # carregado na primeira fala
+        self._lip_syncing: bool = False
+        self._mouth: float = 0.0             # abertura atual da boca (0 a 1)
+        self._next_blink: float = 0.0
+        self._blink_until: float = 0.0
 
-        self.state = None
+        self.state: CharacterState | None = None
         self.set_state(CharacterState.IDLE)
 
     # --- Estados e animações ---------------------------------------------
 
-    def set_state(self, state):
+    def set_state(self, state: CharacterState) -> None:
         """Troca o estado e toca a animação correspondente."""
         if state == self.state:
             return
         self.state = state
 
-        path = self._animation_path(state)
+        path: Path | None = self._animation_path(state)
         self._movie.stop()
         if path is None:
             self.load_static_image()
@@ -88,126 +97,139 @@ class Character(QLabel):
             return
         self._movie.start()
 
-    def _animation_path(self, state):
-        """<pasta>/<estado>.webp; se não existir, idle.webp; se não, None (imagem estática)."""
-        folder = self.config.path("character_folder")
+    def _animation_path(self, state: CharacterState) -> Path | None:
+        """Acha <pasta>/<estado>.webp, senão idle.webp, senão None (imagem estática)."""
+        folder: Path | None = self.config.path("character_folder")
         if folder is None:
             return None
         for name in dict.fromkeys((state.name.lower(), CharacterState.IDLE.name.lower())):
-            path = folder / f"{name}.webp"
+            path: Path = folder / f"{name}.webp"
             if path.exists():
                 return path
         return None
 
-    def _on_frame_changed(self):
+    def _on_frame_changed(self) -> None:
+        """Usa o quadro novo da animação, a não ser que a boca esteja seguindo a voz."""
         if self._lip_syncing:
             return  # enquanto fala, quem escolhe o quadro é o volume da voz
         self._pixmap = self._movie.currentPixmap().scaled(
-            self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.update()  # o paintEvent desenha o quadro (com o balanço por cima)
 
-    def load_static_image(self):
-        image_path = self.config.path("assistant_image")
+    def load_static_image(self) -> None:
+        """Mostra a imagem estática, levantando erro se ela faltar."""
+        image_path: Path | None = self.config.path("assistant_image")
 
         if image_path is None or not image_path.exists():
             raise FileNotFoundError(f"Imagem do personagem não encontrada: {image_path}")
-        pixmap = QPixmap(str(image_path))
+        pixmap: QPixmap = QPixmap(str(image_path))
         if pixmap.isNull():
             raise ValueError(f"Não foi possível carregar a imagem do personagem: {image_path}")
 
         # Mantém a proporção
-        self._pixmap = pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._pixmap = pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.update()
 
     # --- Boca sincronizada com a voz ---------------------------------------
 
-    def start_lip_sync(self):
-        """A partir de agora a boca segue set_mouth(), no lugar da animação do estado."""
+    def start_lip_sync(self) -> None:
+        """Passa a mostrar a boca seguindo set_mouth(), no lugar da animação do estado."""
         if self._load_lipsync_frames():
             self._lip_syncing = True
             self._mouth = 0.0
             self._next_blink = time.monotonic() + random.uniform(*self.BLINK_EVERY_S)
             self._show_mouth()
 
-    def set_mouth(self, openness):
-        """openness: abertura da boca, de 0 (fechada) a 1 (toda aberta)."""
+    def set_mouth(self, openness: float) -> None:
+        """Abre a boca de 0 (fechada) a 1 (toda aberta)."""
         if not self._lip_syncing:
             return
         self._mouth = max(0.0, min(1.0, openness))
         self._show_mouth()
 
-    def stop_lip_sync(self):
+    def stop_lip_sync(self) -> None:
         """Volta para a animação do estado atual."""
         if not self._lip_syncing:
             return
         self._lip_syncing = False
         self._mouth = 0.0
-        if self._movie.state() == QMovie.Running:
+        if self._movie.state() == QMovie.MovieState.Running:
             self._on_frame_changed()
         else:
             self.update()
 
-    def _show_mouth(self):
-        now = time.monotonic()
+    def _show_mouth(self) -> None:
+        """Escolhe o quadro pela abertura da boca, piscando de vez em quando."""
+        frames: list[QPixmap] = self._lipsync_frames or []
+        if not frames:
+            return
+        now: float = time.monotonic()
         if now >= self._next_blink:
             self._blink_until = now + self.BLINK_S
             self._next_blink = now + random.uniform(*self.BLINK_EVERY_S)
-        levels = len(self._lipsync_frames) // 2
-        index = round(self._mouth * (levels - 1))
+        levels: int = len(frames) // 2
+        index: int = round(self._mouth * (levels - 1))
         if now < self._blink_until:
             index += levels  # mesma boca, olhos fechados
-        self._pixmap = self._lipsync_frames[index]
+        self._pixmap = frames[index]
         self.update()
 
-    def _load_lipsync_frames(self):
+    def _load_lipsync_frames(self) -> bool:
+        """Carrega uma vez os quadros de lipsync.webp e diz se eles existem."""
         if self._lipsync_frames is None:
-            self._lipsync_frames = []
-            folder = self.config.path("character_folder")
-            path = folder / self.LIPSYNC_FILE if folder else None
+            frames: list[QPixmap] = []
+            folder: Path | None = self.config.path("character_folder")
+            path: Path | None = folder / self.LIPSYNC_FILE if folder else None
             if path is not None and path.exists():
-                reader = QImageReader(str(path))
+                reader: QImageReader = QImageReader(str(path))
                 while reader.canRead():
-                    image = reader.read()
+                    image: QImage = reader.read()
                     if image.isNull():
                         break
-                    self._lipsync_frames.append(QPixmap.fromImage(image).scaled(
-                        self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            if len(self._lipsync_frames) < 4:
+                    frames.append(QPixmap.fromImage(image).scaled(
+                        self.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            if len(frames) < 4:
                 print(f"[character] {path} ausente ou incompleto: a boca não vai acompanhar a voz.")
-                self._lipsync_frames = []
+                frames = []
+            self._lipsync_frames = frames
         return bool(self._lipsync_frames)
 
     # --- Balanço (animação por código, funciona com qualquer estado) -----
 
-    def shake(self):
+    def shake(self) -> None:
         """Balança para os lados girando em torno da base, perdendo força aos poucos."""
         self._rock_anim.stop()  # clicar de novo reinicia o balanço
         self._rock_anim.start()
 
-    def _on_rock_step(self, t):
+    def _on_rock_step(self, t: float) -> None:
+        """Calcula a inclinação do balanço no instante t (de 0 a 1)."""
         # Seno amortecido: começa forte e vai morrendo, como um pêndulo de verdade
-        amplitude = self.ROCK_MAX_ANGLE * math.exp(-self.ROCK_DAMPING * t)
+        amplitude: float = self.ROCK_MAX_ANGLE * math.exp(-self.ROCK_DAMPING * t)
         self._angle = amplitude * math.sin(2 * math.pi * self.ROCK_SWINGS * t)
         self.update()
 
-    def _on_rock_finished(self):
+    def _on_rock_finished(self) -> None:
+        """Zera a inclinação no fim do balanço."""
         self._angle = 0.0
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Desenha o quadro atual com o balanço e o pulinho da fala."""
         if self._pixmap is None:
             return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setRenderHint(QPainter.Antialiasing)
+        p: QPainter = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        w, h = self.width(), self.height()
-        pivot_x, pivot_y = w / 2, h * self.ROCK_PIVOT_Y
+        w: int = self.width()
+        h: int = self.height()
+        pivot_x: float = w / 2
+        pivot_y: float = h * self.ROCK_PIVOT_Y
 
         # Base arredondada "rola" no chão: inclinar também desloca para o lado
-        roll = math.radians(self._angle) * h * self.ROCK_ROLL
+        roll: float = math.radians(self._angle) * h * self.ROCK_ROLL
 
-        bob = -self._mouth * h * self.MOUTH_BOB if self._lip_syncing else 0.0  # pulinho ao falar
+        bob: float = -self._mouth * h * self.MOUTH_BOB if self._lip_syncing else 0.0  # pulinho ao falar
 
         p.translate(pivot_x + roll, pivot_y + bob)
         p.rotate(self._angle)
@@ -219,5 +241,6 @@ class Character(QLabel):
         )
         p.end()
 
-    def contextMenuEvent(self, event):
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        """Avisa que o botão direito foi clicado (para abrir o menu)."""
         self.menu_requested.emit(event.globalPos())

@@ -1,50 +1,49 @@
-"""Escuta pelo microfone e transcreve com o reconhecedor de voz do Google.
+from collections.abc import Callable
+from pathlib import Path
 
-Sem Qt: pode ser usado pelo desktop e pelo CLI.
-Atenção: o áudio de cada frase captada é enviado ao Google para ser transcrito.
-"""
 import speech_recognition as sr
 
 
 class SpeechToText:
-    def __init__(self, language="pt-BR", pause_threshold=1.0, phrase_time_limit=15):
-        """
-        language: idioma do reconhecimento (ex.: "pt-BR").
-        pause_threshold: segundos de silêncio que encerram uma frase.
-        phrase_time_limit: duração máxima de uma frase, em segundos.
-        """
-        self.language = language
-        self.phrase_time_limit = phrase_time_limit
+    """Escuta pelo microfone e transcreve com o reconhecedor de voz do Google. Sem Qt.
 
-        self.recognizer = sr.Recognizer()
+    Atenção: o áudio de cada frase captada é enviado ao Google para ser transcrito.
+    """
+
+    def __init__(self, language: str = "pt-BR", pause_threshold: float = 0.8,
+                 phrase_time_limit: float = 15) -> None:
+        """Prepara o reconhecedor (idioma, silêncio que encerra a frase e duração máxima)."""
+        self.language: str = language
+        self.phrase_time_limit: float = phrase_time_limit
+
+        self.recognizer: sr.Recognizer = sr.Recognizer()
         self.recognizer.pause_threshold = pause_threshold
         self.recognizer.dynamic_energy_threshold = True  # se adapta ao barulho do ambiente
 
-        self.paused = False  # True: descarta o que ouvir (ex.: enquanto o Pingo fala, para não ouvir a si mesmo)
-        self._stop_listening = None
+        self.paused: bool = False  # True: descarta o que ouvir
+        self._stop_listening: Callable[..., None] | None = None
 
     @property
-    def is_listening(self):
+    def is_listening(self) -> bool:
+        """Diz se a escuta contínua está ligada."""
         return self._stop_listening is not None
 
-    def start(self, on_text, on_error=None):
-        """Começa a escutar continuamente, numa thread própria.
-
-        on_text(texto): chamado a cada frase reconhecida (na thread de escuta!).
-        on_error(mensagem): chamado se o serviço do Google falhar (na thread de escuta!).
-        Levanta OSError se não houver microfone.
-        """
+    def start(self, on_text: Callable[[str], None],
+              on_error: Callable[[str], None] | None = None) -> None:
+        """Começa a escutar continuamente numa thread própria (levanta OSError sem microfone)."""
+        # on_text e on_error são chamados NA THREAD DE ESCUTA, não em quem chamou start()
         if self.is_listening:
             return
 
-        microphone = sr.Microphone()
+        microphone: sr.Microphone = sr.Microphone()
         with microphone as source:
             self.recognizer.adjust_for_ambient_noise(source, duration=0.5)  # calibra com o ruído de fundo
 
-        def on_audio(recognizer, audio):
+        def on_audio(recognizer: sr.Recognizer, audio: sr.AudioData) -> None:
+            """Transcreve uma frase captada e entrega o texto."""
             if self.paused:
                 return
-            text = self._recognize(audio, on_error)
+            text: str | None = self._recognize(audio, on_error)
             # Confere de novo: a fala pode ter começado logo antes de pausar
             if text and not self.paused:
                 on_text(text)
@@ -53,30 +52,35 @@ class SpeechToText:
             microphone, on_audio, phrase_time_limit=self.phrase_time_limit
         )
 
-    def stop(self):
+    def stop(self) -> None:
+        """Para a escuta contínua."""
         if self._stop_listening is not None:
             self._stop_listening(wait_for_stop=False)
             self._stop_listening = None
 
-    def listen_once(self, timeout=5):
-        """Escuta uma única frase (bloqueia). Retorna o texto, ou None se não entendeu nada."""
+    def listen_once(self, timeout: float = 5) -> str | None:
+        """Escuta uma única frase (bloqueia) e devolve o texto, ou None se não entendeu."""
         with sr.Microphone() as source:
             self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
             try:
-                audio = self.recognizer.listen(source, timeout=timeout, phrase_time_limit=self.phrase_time_limit)
+                audio: sr.AudioData = self.recognizer.listen(
+                    source, timeout=timeout, phrase_time_limit=self.phrase_time_limit)
             except sr.WaitTimeoutError:
                 return None
         return self._recognize(audio)
 
-    def transcribe_file(self, path):
-        """Transcreve um arquivo de áudio (WAV/AIFF/FLAC). Útil para testes sem microfone."""
+    def transcribe_file(self, path: Path | str) -> str | None:
+        """Transcreve um arquivo de áudio (WAV/AIFF/FLAC), útil para testes sem microfone."""
         with sr.AudioFile(str(path)) as source:
-            audio = self.recognizer.record(source)
+            audio: sr.AudioData = self.recognizer.record(source)
         return self._recognize(audio)
 
-    def _recognize(self, audio, on_error=None):
+    def _recognize(self, audio: sr.AudioData,
+                   on_error: Callable[[str], None] | None = None) -> str | None:
+        """Manda o áudio ao Google e devolve o texto, ou None se não deu para entender."""
         try:
-            return self.recognizer.recognize_google(audio, language=self.language).strip() or None
+            text: str = self.recognizer.recognize_google(audio, language=self.language)
+            return text.strip() or None
         except sr.UnknownValueError:
             return None  # barulho, ou fala que não deu para entender
         except sr.RequestError as e:  # sem internet, serviço fora do ar etc.

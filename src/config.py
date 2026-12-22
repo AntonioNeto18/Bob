@@ -1,17 +1,18 @@
-from pathlib import Path
-import sys
 import json
+import sys
+from pathlib import Path
+from typing import Any
 
 if getattr(sys, "frozen", False):
-    BASE_DIR = Path(sys.executable).resolve().parent
+    BASE_DIR: Path = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
 
-CONFIG_FILE = BASE_DIR / "config.json"
-ASSETS_DIR = BASE_DIR / "assets"
+CONFIG_FILE: Path = BASE_DIR / "config.json"
+ASSETS_DIR: Path = BASE_DIR / "assets"
 
 # Só tipos serializáveis em JSON (str, int, bool...). Caminhos ficam como texto relativo.
-DEFAULTS = {
+DEFAULTS: dict[str, Any] = {
     "assistant_name": "Pingo",                       # nome do assistente
     "assistant_image": "assets/assistant.png",       # imagem estática (fallback)
     "character_folder": "assets/character",          # animações: <estado>.webp
@@ -35,12 +36,16 @@ DEFAULTS = {
 
 
 class Config:
-    def __init__(self, config_file=CONFIG_FILE):
-        self.config_file = Path(config_file)
-        self.config_data = self.load_config()
+    """Configurações do app: os padrões de DEFAULTS sobrepostos pelo que está salvo no config.json."""
 
-    def load_config(self):
-        data = dict(DEFAULTS)  # cópia, para não alterar o DEFAULTS original
+    def __init__(self, config_file: Path | str = CONFIG_FILE) -> None:
+        """Carrega a configuração do arquivo indicado."""
+        self.config_file: Path = Path(config_file)
+        self.config_data: dict[str, Any] = self.load_config()
+
+    def load_config(self) -> dict[str, Any]:
+        """Lê o config.json por cima dos padrões, sem quebrar se o arquivo estiver corrompido."""
+        data: dict[str, Any] = dict(DEFAULTS)  # cópia, para não alterar o DEFAULTS original
         if self.config_file.exists():
             try:
                 with open(self.config_file, "r", encoding="utf-8") as f:
@@ -49,28 +54,31 @@ class Config:
                 print(f"[config] Erro lendo {self.config_file}: {e}. Usando padrões.")
         return data
 
-    def save_config(self):
+    def save_config(self) -> None:
+        """Grava todas as configurações no config.json."""
         with open(self.config_file, "w", encoding="utf-8") as f:
             json.dump(self.config_data, f, indent=4, ensure_ascii=False)
 
-    def get(self, key, default=None):
+    def get(self, key: str, default: Any = None) -> Any:
+        """Devolve o valor de uma configuração."""
         return self.config_data.get(key, default)
 
-    def set(self, key, value):
+    def set(self, key: str, value: Any) -> None:
+        """Muda uma configuração e já salva no disco."""
         self.config_data[key] = value
         self.save_config()
 
-    def unset(self, key):
-        """Apaga a chave salva (volta ao padrão, se houver)."""
+    def unset(self, key: str) -> None:
+        """Apaga a chave salva, voltando ao padrão se houver."""
         self.config_data.pop(key, None)
         if key in DEFAULTS:
             self.config_data[key] = DEFAULTS[key]
         self.save_config()
 
-    def path(self, key):
-        """Resolve um caminho salvo na config relativo à raiz do projeto."""
-        value = self.get(key)
+    def path(self, key: str) -> Path | None:
+        """Resolve um caminho salvo na config a partir da raiz do projeto."""
+        value: str | None = self.get(key)
         if not value:
             return None
-        p = Path(value)
+        p: Path = Path(value)
         return p if p.is_absolute() else BASE_DIR / p

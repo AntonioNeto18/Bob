@@ -1,20 +1,23 @@
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QPushButton, QScrollArea, QFrame,
-                               QVBoxLayout, QHBoxLayout)
-from PySide6.QtGui import QPainter, QPainterPath, QColor, QPen, QFont, QPixmap
+                               QVBoxLayout, QHBoxLayout, QScrollBar)
+from PySide6.QtGui import QPainter, QPainterPath, QColor, QPen, QFont, QPaintEvent, QPixmap
 from PySide6.QtCore import Qt, QRectF, QPoint, Signal
 
+from src.config import Config
 from src.desktop.ui.drag_detector import DragDetector
 from src.desktop.ui.speaker import Speaker
 
-INK = "#2a2f55"     # contorno e texto, o mesmo dos balões
-BLUE = "#5b78f0"    # o azul do Pingo
-FONT_FAMILY = "Segoe UI"
+INK: str = "#2a2f55"     # contorno e texto, o mesmo dos balões
+BLUE: str = "#5b78f0"    # o azul do Pingo
+FONT_FAMILY: str = "Segoe UI"
 
 
-def _font(size, weight=QFont.Normal):
-    font = QFont(FONT_FAMILY)
+def _font(size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    """Cria a fonte do chat com o tamanho e o peso pedidos."""
+    font: QFont = QFont(FONT_FAMILY)
     font.setPixelSize(size)
     font.setWeight(weight)
     return font
@@ -28,32 +31,41 @@ class Chat(QWidget):
     a janela não se move sozinha, só emite drag_moved.
     """
 
-    submitted = Signal(str)          # mensagem enviada (Enter ou botão)
-    close_requested = Signal()       # clicou no X
-    drag_moved = Signal(QPoint)      # deslocamento do arraste pelo cabeçalho
-    drag_finished = Signal()
+    submitted: Signal = Signal(str)          # mensagem enviada (Enter ou botão)
+    close_requested: Signal = Signal()       # clicou no X
+    drag_moved: Signal = Signal(QPoint)      # deslocamento do arraste pelo cabeçalho
+    drag_finished: Signal = Signal()
 
-    WIDTH = 340
-    HEIGHT = 480
-    RADIUS = 18
-    BORDER = 3
-    SHADOW_OFFSET = 4
-    HEADER_HEIGHT = 58
-    BUBBLE_MAX_WIDTH = 230
-    PLACEHOLDER = "Escreva uma mensagem..."
-    PLACEHOLDER_BUSY = "O Pingo está pensando..."
+    WIDTH: int = 340
+    HEIGHT: int = 480
+    RADIUS: int = 18
+    BORDER: int = 3
+    SHADOW_OFFSET: int = 4
+    HEADER_HEIGHT: int = 58
+    BUBBLE_MAX_WIDTH: int = 230
+    PLACEHOLDER: str = "Escreva uma mensagem..."
+    PLACEHOLDER_BUSY: str = "O Pingo está pensando..."
 
-    def __init__(self, config):
+    def __init__(self, config: Config) -> None:
+        """Monta a janela com cabeçalho, lista de mensagens e campo de texto."""
         super().__init__()
-        self.config = config
+        self.config: Config = config
 
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         # Janela transparente: o painel branco arredondado é desenhado no paintEvent
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(self.WIDTH + self.SHADOW_OFFSET, self.HEIGHT + self.SHADOW_OFFSET)
 
-        layout = QVBoxLayout(self)
-        inner = self.BORDER
+        # Preenchidos pelos _build_*
+        self._status: QLabel
+        self._drag: DragDetector
+        self._list: QVBoxLayout
+        self._empty_hint: QLabel
+        self._input: QLineEdit
+        self._send: QPushButton
+
+        layout: QVBoxLayout = QVBoxLayout(self)
+        inner: int = self.BORDER
         layout.setContentsMargins(inner, inner, inner + self.SHADOW_OFFSET, inner + self.SHADOW_OFFSET)
         layout.setSpacing(0)
         layout.addWidget(self._build_header())
@@ -62,12 +74,12 @@ class Chat(QWidget):
 
     # --- API usada pela Interface ----------------------------------------
 
-    def add_message(self, text, speaker):
+    def add_message(self, text: str, speaker: Speaker) -> None:
         """Acrescenta uma mensagem no fim da conversa e rola até ela."""
         self._empty_hint.hide()
-        row = QHBoxLayout()
+        row: QHBoxLayout = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        bubble = _MessageBubble(text, speaker, self.BUBBLE_MAX_WIDTH)
+        bubble: _MessageBubble = _MessageBubble(text, speaker, self.BUBBLE_MAX_WIDTH)
         if speaker is Speaker.USER:
             row.addStretch(1)   # mensagens suas à direita
             row.addWidget(bubble)
@@ -76,8 +88,8 @@ class Chat(QWidget):
             row.addStretch(1)   # do Pingo à esquerda
         self._list.insertLayout(self._list.count() - 1, row)  # antes do espaço elástico do fim
 
-    def set_busy(self, busy):
-        """Enquanto o Pingo pensa: "digitando..." no cabeçalho e campo desabilitado."""
+    def set_busy(self, busy: bool) -> None:
+        """Mostra "digitando..." e desabilita o campo enquanto o Pingo pensa."""
         self._status.setText("digitando..." if busy else "online")
         self._input.setEnabled(not busy)
         self._send.setEnabled(not busy)
@@ -85,7 +97,8 @@ class Chat(QWidget):
         if not busy and self.isVisible():
             self._input.setFocus()
 
-    def show_and_focus(self):
+    def show_and_focus(self) -> None:
+        """Mostra a janela já pronta para digitar."""
         self.show()
         self.raise_()
         self.activateWindow()  # janela Tool sem moldura: precisa ser ativada para receber o teclado
@@ -93,22 +106,23 @@ class Chat(QWidget):
 
     # --- Montagem ----------------------------------------------------------
 
-    def _build_header(self):
-        header = QWidget()
+    def _build_header(self) -> QWidget:
+        """Monta o cabeçalho azul com avatar, nome, status e o botão de fechar."""
+        header: QWidget = QWidget()
         header.setFixedHeight(self.HEADER_HEIGHT)
-        row = QHBoxLayout(header)
+        row: QHBoxLayout = QHBoxLayout(header)
         row.setContentsMargins(14, 8, 10, 8)
         row.setSpacing(10)
 
-        avatar = QLabel()
+        avatar: QLabel = QLabel()
         avatar.setFixedSize(40, 40)
         avatar.setPixmap(self._avatar_pixmap(40))
         row.addWidget(avatar)
 
-        names = QVBoxLayout()
+        names: QVBoxLayout = QVBoxLayout()
         names.setSpacing(0)
-        name = QLabel(self.config.get("assistant_name", "Pingo"))
-        name.setFont(_font(16, QFont.Bold))
+        name: QLabel = QLabel(self.config.get("assistant_name", "Pingo"))
+        name.setFont(_font(16, QFont.Weight.Bold))
         name.setStyleSheet("color: white;")
         self._status = QLabel("online")
         self._status.setFont(_font(12))
@@ -119,12 +133,12 @@ class Chat(QWidget):
 
         # Os rótulos deixam o mouse passar: arrastar por cima deles arrasta a janela
         for label in (avatar, name, self._status):
-            label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        close = QPushButton("✕")
+        close: QPushButton = QPushButton("✕")
         close.setFixedSize(32, 32)
-        close.setCursor(Qt.PointingHandCursor)
-        close.setFont(_font(15, QFont.Bold))
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setFont(_font(15, QFont.Weight.Bold))
         close.setToolTip("Fechar")
         close.setStyleSheet("""
             QPushButton { color: white; background: transparent; border: none; border-radius: 16px; }
@@ -138,11 +152,12 @@ class Chat(QWidget):
         self._drag.drag_finished.connect(self.drag_finished)
         return header
 
-    def _build_messages(self):
-        scroll = QScrollArea()
+    def _build_messages(self) -> QScrollArea:
+        """Monta a área rolável com as mensagens e a dica de conversa vazia."""
+        scroll: QScrollArea = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setStyleSheet("""
             QScrollArea, QScrollArea > QWidget > QWidget { background: white; }
             QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 2px; }
@@ -151,13 +166,13 @@ class Chat(QWidget):
             QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
         """)
 
-        content = QWidget()
+        content: QWidget = QWidget()
         self._list = QVBoxLayout(content)
         self._list.setContentsMargins(12, 12, 12, 12)
         self._list.setSpacing(8)
 
         self._empty_hint = QLabel("Diga oi para o Pingo! 👋")
-        self._empty_hint.setAlignment(Qt.AlignCenter)
+        self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_hint.setFont(_font(14))
         self._empty_hint.setStyleSheet("color: #8a90b0;")
         self._list.addWidget(self._empty_hint)
@@ -165,14 +180,15 @@ class Chat(QWidget):
 
         scroll.setWidget(content)
         # Mensagem nova aumenta o conteúdo: rola até o fim, como num app de mensagens
-        bar = scroll.verticalScrollBar()
+        bar: QScrollBar = scroll.verticalScrollBar()
         bar.rangeChanged.connect(lambda _min, maximum: bar.setValue(maximum))
         return scroll
 
-    def _build_input(self):
-        box = QWidget()
+    def _build_input(self) -> QWidget:
+        """Monta o campo de texto e o botão de enviar."""
+        box: QWidget = QWidget()
         box.setStyleSheet("background: transparent;")
-        row = QHBoxLayout(box)
+        row: QHBoxLayout = QHBoxLayout(box)
         row.setContentsMargins(10, 8, 10, 10)
         row.setSpacing(8)
 
@@ -193,8 +209,8 @@ class Chat(QWidget):
 
         self._send = QPushButton("➤")
         self._send.setFixedSize(38, 38)
-        self._send.setCursor(Qt.PointingHandCursor)
-        self._send.setFont(_font(16, QFont.Bold))
+        self._send.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send.setFont(_font(16, QFont.Weight.Bold))
         self._send.setToolTip("Enviar")
         self._send.setStyleSheet(f"""
             QPushButton {{ color: white; background: {BLUE}; border: none; border-radius: 19px; }}
@@ -205,43 +221,46 @@ class Chat(QWidget):
         row.addWidget(self._send)
         return box
 
-    def _avatar_pixmap(self, size):
-        """O Pingo dentro de um círculo branco."""
-        result = QPixmap(size, size)
-        result.fill(Qt.transparent)
-        p = QPainter(result)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setPen(Qt.NoPen)
+    def _avatar_pixmap(self, size: int) -> QPixmap:
+        """Desenha o Pingo dentro de um círculo branco."""
+        result: QPixmap = QPixmap(size, size)
+        result.fill(Qt.GlobalColor.transparent)
+        p: QPainter = QPainter(result)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("white"))
         p.drawEllipse(0, 0, size, size)
-        image_path = self.config.path("assistant_image")
+        image_path: Path | None = self.config.path("assistant_image")
         if image_path is not None and image_path.exists():
-            inner = int(size * 0.8)
-            face = QPixmap(str(image_path)).scaled(inner, inner, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            inner: int = int(size * 0.8)
+            face: QPixmap = QPixmap(str(image_path)).scaled(
+                inner, inner, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap((size - face.width()) // 2, (size - face.height()) // 2 + 1, face)
         p.end()
         return result
 
     # --- Eventos -------------------------------------------------------------
 
-    def _submit(self):
-        text = self._input.text().strip()
+    def _submit(self) -> None:
+        """Envia o texto digitado e limpa o campo."""
+        text: str = self._input.text().strip()
         if not text:
             return
         self._input.clear()
         self.submitted.emit(text)
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        b = self.BORDER / 2
-        panel = QRectF(b, b, self.WIDTH - self.BORDER, self.HEIGHT - self.BORDER)
-        shape = QPainterPath()
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Desenha o painel branco arredondado com cabeçalho azul, sombra e contorno."""
+        p: QPainter = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        b: float = self.BORDER / 2
+        panel: QRectF = QRectF(b, b, self.WIDTH - self.BORDER, self.HEIGHT - self.BORDER)
+        shape: QPainterPath = QPainterPath()
         shape.addRoundedRect(panel, self.RADIUS, self.RADIUS)
 
         # Sombra "chapada" deslocada, como nos balões
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 45))
         p.drawPath(shape.translated(self.SHADOW_OFFSET, self.SHADOW_OFFSET))
 
@@ -255,10 +274,10 @@ class Chat(QWidget):
         p.drawPath(shape)
         p.restore()
 
-        pen = QPen(QColor(INK), self.BORDER)
-        pen.setJoinStyle(Qt.RoundJoin)
+        pen: QPen = QPen(QColor(INK), self.BORDER)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(shape)
         p.end()
 
@@ -266,32 +285,37 @@ class Chat(QWidget):
 class _MessageBubble(QFrame):
     """Uma mensagem do chat: texto e horário. Azul se for sua, clarinha se for do Pingo."""
 
-    STYLES = {
+    # fundo, cor do texto, cor do horário e canto "achatado"
+    STYLES: dict[Speaker, tuple[str, str, str, str]] = {
         Speaker.USER: (BLUE, "white", "#dfe6ff", "border-bottom-right-radius: 4px;"),
         Speaker.PINGO: ("#eef1fb", INK, "#8a90b0", "border-bottom-left-radius: 4px;"),
     }
 
-    def __init__(self, text, speaker, max_width):
+    def __init__(self, text: str, speaker: Speaker, max_width: int) -> None:
+        """Monta o balão da mensagem com o texto e o horário."""
         super().__init__()
-        background, color, time_color, corner = self.STYLES[speaker]
+        background: str = self.STYLES[speaker][0]
+        color: str = self.STYLES[speaker][1]
+        time_color: str = self.STYLES[speaker][2]
+        corner: str = self.STYLES[speaker][3]
         self.setObjectName("bubble")
         # O canto "achatado" do lado de quem fala lembra a pontinha do balão do WhatsApp
         self.setStyleSheet(f"#bubble {{ background: {background}; border-radius: 14px; {corner} }}")
         self.setMaximumWidth(max_width)
 
-        layout = QVBoxLayout(self)
+        layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 6)
         layout.setSpacing(2)
 
-        message = QLabel(text)
+        message: QLabel = QLabel(text)
         message.setWordWrap(True)
         message.setFont(_font(14))
         message.setStyleSheet(f"color: {color}; background: transparent;")
-        message.setTextInteractionFlags(Qt.TextSelectableByMouse)  # dá para copiar a resposta
+        message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)  # dá para copiar a resposta
         layout.addWidget(message)
 
-        time = QLabel(datetime.now().strftime("%H:%M"))
+        time: QLabel = QLabel(datetime.now().strftime("%H:%M"))
         time.setFont(_font(11))
         time.setStyleSheet(f"color: {time_color}; background: transparent;")
-        time.setAlignment(Qt.AlignRight)
+        time.setAlignment(Qt.AlignmentFlag.AlignRight)
         layout.addWidget(time)

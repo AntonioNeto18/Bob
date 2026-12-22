@@ -1,21 +1,13 @@
-"""O "cérebro" do Pingo: conversa com o agente, voz e interrupções. Sem Qt.
-
-Quem exibe (a interface do desktop, ou qualquer outra) só:
-- chama os métodos públicos (send, interrupt, set_listening...), de qualquer thread;
-- recebe os avisos num AssistantListener.
-
-Por dentro, todas as decisões rodam numa única thread (a do loop asyncio do serviço),
-então o estado nunca é disputado entre threads. O agente roda nesse mesmo loop
-(o cliente HTTP dele fica preso ao loop em que foi criado), a fala tem uma thread
-própria e a escuta usa a thread do SpeechToText.
-"""
 import asyncio
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from src.agent.pingo import Pingo
 from src.assistant.state import AssistantState
+from src.config import Config
 from src.voice.interruption import is_stop_command, looks_like_echo
 from src.voice.lip_sync import MouthFollower
 from src.voice.speech_to_text import SpeechToText
@@ -23,54 +15,64 @@ from src.voice.text_to_speech import TextToSpeech
 
 
 class AssistantListener:
-    """Avisos do serviço. Sobrescreva o que precisar.
+    """Avisos do AssistantService. Sobrescreva o que precisar.
 
     ATENÇÃO: são chamados nas threads do serviço, não na de quem exibe.
     Uma interface gráfica deve repassá-los para a própria thread antes de mexer na tela.
     """
 
-    def on_user_message(self, text):
-        """O usuário disse ou digitou `text` (mostrar o balão dele)."""
+    def on_user_message(self, text: str) -> None:
+        """Avisa que o usuário disse ou digitou uma mensagem."""
 
-    def on_state_changed(self, state):
-        """Novo AssistantState."""
+    def on_state_changed(self, state: AssistantState) -> None:
+        """Avisa que o assistente mudou de estado."""
 
-    def on_answer(self, text):
-        """Resposta do Pingo para mostrar. Com voz, chega quando o som começa."""
+    def on_answer(self, text: str) -> None:
+        """Entrega a resposta do Pingo para mostrar (com voz, quando o som começa)."""
 
-    def on_notice(self, text):
-        """Recado do Pingo que não é resposta (ex.: erro no microfone)."""
+    def on_notice(self, text: str) -> None:
+        """Entrega um recado do Pingo que não é resposta, como um erro no microfone."""
 
-    def on_mouth(self, openness):
-        """Abertura da boca de 0 a 1, ~23 vezes por segundo enquanto fala."""
+    def on_mouth(self, openness: float) -> None:
+        """Informa a abertura da boca (0 a 1) enquanto ele fala."""
 
-    def on_listening_changed(self, enabled):
-        """A escuta foi ligada ou desligada (ex.: desligada porque o microfone falhou)."""
+    def on_listening_changed(self, enabled: bool) -> None:
+        """Avisa que a escuta foi ligada ou desligada."""
 
 
 class AssistantService:
-    ECHO_WINDOW_S = 3.0  # depois de falar, ainda chegam transcrições da própria voz (o Google demora ~1 s)
-    AGENT_ERROR = "Ops, não consegui pensar agora 😵 Tente de novo daqui a pouco."
-    MIC_ERROR = "Não consegui usar o microfone 🎤"
+    """O "cérebro" do Pingo: conversa com o agente, voz e interrupções. Sem Qt.
 
-    def __init__(self, config, listener):
-        self._config = config
-        self._listener = listener
+    Os métodos públicos podem ser chamados de qualquer thread; os avisos saem pelo
+    AssistantListener. Por dentro, todas as decisões rodam numa única thread (a do loop
+    asyncio do serviço), então o estado nunca é disputado entre threads. O agente roda
+    nesse mesmo loop, a fala tem uma thread própria e a escuta usa a do SpeechToText.
+    """
 
-        self._state = AssistantState.IDLE
-        self._pingo = None            # criado na primeira pergunta, já dentro do loop
-        self._speech_pending = None   # resposta esperando o áudio ficar pronto
-        self._speech_cancel = None    # threading.Event da última fala pedida
-        self._playing = None          # threading.Event da fala cujo som está saindo agora
-        self._spoken_text = ""        # o que está falando (ou acabou de falar), para filtrar o eco
-        self._spoken_until = 0.0      # até quando (time.monotonic) o eco ainda pode chegar
-        self._closed = False
+    ECHO_WINDOW_S: float = 3.0  # depois de falar, ainda chegam transcrições da própria voz (o Google demora ~1 s)
+    AGENT_ERROR: str = "Ops, não consegui pensar agora 😵 Tente de novo daqui a pouco."
+    MIC_ERROR: str = "Não consegui usar o microfone 🎤"
 
-        self._loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self._loop.run_forever, name="assistant", daemon=True)
-        self._speech = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech")
-        self._stt = SpeechToText(language=config.get("speech_language", "pt-BR"))
-        self._tts = TextToSpeech(
+    def __init__(self, config: Config, listener: AssistantListener) -> None:
+        """Prepara o serviço (threads, voz e escuta), sem começar nada ainda."""
+        self._config: Config = config
+        self._listener: AssistantListener = listener
+
+        self._state: AssistantState = AssistantState.IDLE
+        self._pingo: Pingo | None = None                  # criado na primeira pergunta, já dentro do loop
+        self._speech_pending: str | None = None           # resposta esperando o áudio ficar pronto
+        self._speech_cancel: threading.Event | None = None  # Event da última fala pedida
+        self._playing: threading.Event | None = None      # Event da fala cujo som está saindo agora
+        self._spoken_text: str = ""                       # o que está falando (ou falou), para filtrar o eco
+        self._spoken_until: float = 0.0                   # até quando (time.monotonic) o eco ainda pode chegar
+        self._closed: bool = False
+
+        self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
+        self._thread: threading.Thread = threading.Thread(
+            target=self._loop.run_forever, name="assistant", daemon=True)
+        self._speech: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech")
+        self._stt: SpeechToText = SpeechToText(language=config.get("speech_language", "pt-BR"))
+        self._tts: TextToSpeech = TextToSpeech(
             voice=config.get("tts_voice", "pt-BR-AntonioNeural"),
             rate=config.get("tts_rate", "+20%"),
             pitch=config.get("tts_pitch", "+15Hz"),
@@ -78,38 +80,43 @@ class AssistantService:
 
     # --- API pública (pode ser chamada de qualquer thread) -----------------
 
-    def start(self):
+    def start(self) -> None:
+        """Sobe a thread do serviço e religa a escuta se ela estava ligada."""
         self._thread.start()
         if self.listening_enabled:  # continua de onde parou na última vez
             self._call(self._start_listening)
 
     @property
-    def listening_enabled(self):
+    def listening_enabled(self) -> bool:
+        """Diz se a opção "Ouvir" está ligada."""
         return bool(self._config.get("listen_enabled"))
 
     @property
-    def speaking_enabled(self):
+    def speaking_enabled(self) -> bool:
+        """Diz se a opção "Falar respostas" está ligada."""
         return bool(self._config.get("speak_enabled"))
 
-    def send(self, text):
-        """Mensagem digitada pelo usuário."""
+    def send(self, text: str) -> None:
+        """Envia uma mensagem digitada pelo usuário."""
         self._call(self._on_user_message, text)
 
-    def interrupt(self):
-        """Cala o Pingo. Devolve False se não havia nada para interromper."""
-        busy = self._speaking or self._speech_pending is not None
+    def interrupt(self) -> bool:
+        """Cala o Pingo e diz se havia algo para interromper."""
+        busy: bool = self._speaking or self._speech_pending is not None
         if busy:
             self._call(self._stop_speech)
         return busy
 
-    def set_listening(self, enabled):
+    def set_listening(self, enabled: bool) -> None:
+        """Liga ou desliga a escuta pelo microfone."""
         self._call(self._set_listening, enabled)
 
-    def set_speaking(self, enabled):
+    def set_speaking(self, enabled: bool) -> None:
+        """Liga ou desliga a fala das respostas."""
         self._call(self._set_speaking, enabled)
 
-    def shutdown(self, timeout=5.0):
-        """Para tudo. Espera uma resposta em andamento por até `timeout` segundos."""
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Para tudo, esperando uma resposta em andamento por até `timeout` segundos."""
         if self._closed:
             return
         self._closed = True
@@ -128,62 +135,70 @@ class AssistantService:
 
     # --- Tudo abaixo roda na thread do serviço ------------------------------
 
-    def _call(self, func, *args):
-        """Agenda `func` na thread do serviço."""
+    def _call(self, func: Callable[..., Any], *args: Any) -> None:
+        """Agenda a função na thread do serviço."""
         if self._closed or self._loop.is_closed():
             return
         self._loop.call_soon_threadsafe(func, *args)
 
-    def _set_state(self, state):
+    def _set_state(self, state: AssistantState) -> None:
+        """Muda o estado e avisa, se for diferente do atual."""
         if state != self._state:
             self._state = state
             self._listener.on_state_changed(state)
 
     # Conversa
 
-    def _on_user_message(self, text):
+    def _on_user_message(self, text: str) -> None:
+        """Recebe uma pergunta: para a fala anterior, avisa e chama o agente."""
         if self._speaking:
             self._cancel_speech()  # pergunta nova: para de falar a anterior
         self._listener.on_user_message(text)
         self._set_state(AssistantState.THINKING)
         self._loop.create_task(self._ask(text))
 
-    async def _ask(self, text):
+    async def _ask(self, text: str) -> None:
+        """Pergunta ao agente e encaminha a resposta para a voz ou direto para a tela."""
         try:
             if self._pingo is None:
                 self._pingo = Pingo(self._config)  # pode falhar (ex.: falta GROQ_API_KEY)
-            answer = await self._pingo.chat(text)
+            answer: str = await self._pingo.chat(text)
         except Exception as e:
             print(f"[pingo] {type(e).__name__}: {e}")
             self._set_state(AssistantState.IDLE)
             self._listener.on_notice(self.AGENT_ERROR)
             return
         if self.speaking_enabled:
+            # A resposta só é mostrada quando o som começar: gerar a voz leva ~1 s
+            cancel: threading.Event = threading.Event()
             self._speech_pending = answer
-            self._speech_cancel = cancel = threading.Event()
+            self._speech_cancel = cancel
             self._speech.submit(self._speak, answer, cancel)
         else:
             self._show_answer(answer, AssistantState.IDLE)
 
-    def _show_answer(self, text, state):
+    def _show_answer(self, text: str, state: AssistantState) -> None:
+        """Muda o estado e entrega a resposta para mostrar."""
         self._set_state(state)
         self._listener.on_answer(text)
 
-    def _show_pending_answer(self, state=AssistantState.IDLE):
-        """A resposta que esperava a voz aparece (o som começou, falhou ou foi cancelado)."""
-        text, self._speech_pending = self._speech_pending, None
+    def _show_pending_answer(self, state: AssistantState = AssistantState.IDLE) -> None:
+        """Mostra a resposta que esperava a voz (o som começou, falhou ou foi cancelado)."""
+        text: str | None = self._speech_pending
+        self._speech_pending = None
         if text is not None:
             self._show_answer(text, state)
 
-    async def _finish_tasks(self):
-        tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    async def _finish_tasks(self) -> None:
+        """Espera as tarefas em andamento no loop terminarem."""
+        tasks: list[asyncio.Task[Any]] = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         await asyncio.gather(*tasks, return_exceptions=True)
 
     # Fala
 
-    def _speak(self, text, cancel):
-        """Roda na thread de fala."""
-        mouth = MouthFollower()
+    def _speak(self, text: str, cancel: threading.Event) -> None:
+        """Fala a resposta na thread de fala, avisando o início, a boca e o fim."""
+        mouth: MouthFollower = MouthFollower()
         try:
             self._tts.speak(
                 text,
@@ -196,14 +211,16 @@ class AssistantService:
         finally:
             self._call(self._on_speech_finished, cancel)
 
-    def _on_speech_started(self, text, cancel):
+    def _on_speech_started(self, text: str, cancel: threading.Event) -> None:
+        """O som começou: marca que está falando e mostra a resposta."""
         if cancel.is_set():
             return  # foi cancelada enquanto o aviso vinha para cá
         self._playing = cancel
         self._spoken_text = text
         self._show_pending_answer(AssistantState.SPEAKING)
 
-    def _on_speech_finished(self, cancel):
+    def _on_speech_finished(self, cancel: threading.Event) -> None:
+        """A fala terminou: garante a resposta na tela e volta a esperar."""
         if cancel is self._speech_cancel:
             self._show_pending_answer()  # falhou (ex.: sem internet) ou foi cancelada antes do som
         if cancel is self._playing:  # (um aviso atrasado de uma fala antiga não mexe na atual)
@@ -213,27 +230,31 @@ class AssistantService:
                 self._set_state(AssistantState.IDLE)
 
     @property
-    def _speaking(self):
+    def _speaking(self) -> bool:
+        """Diz se o som de alguma fala está saindo agora."""
         return self._playing is not None
 
-    def _cancel_speech(self):
+    def _cancel_speech(self) -> None:
+        """Cancela a fala pedida e a que está tocando."""
         for cancel in (self._speech_cancel, self._playing):
             if cancel is not None:
                 cancel.set()
 
-    def _stop_speech(self):
-        """Cala. Se a voz ainda nem começou, a resposta aparece só em texto."""
+    def _stop_speech(self) -> None:
+        """Cala; se a voz ainda nem começou, a resposta aparece só em texto."""
         self._cancel_speech()
         self._show_pending_answer()
 
-    def _set_speaking(self, enabled):
+    def _set_speaking(self, enabled: bool) -> None:
+        """Salva a opção de falar e, ao desligar, cala na hora."""
         self._config.set("speak_enabled", enabled)
         if not enabled:
             self._stop_speech()  # para no meio da frase
 
     # Escuta
 
-    def _set_listening(self, enabled):
+    def _set_listening(self, enabled: bool) -> None:
+        """Salva a opção de ouvir e liga ou desliga o microfone."""
         self._config.set("listen_enabled", enabled)
         if enabled:
             self._start_listening()
@@ -241,13 +262,14 @@ class AssistantService:
             self._stt.stop()
         self._listener.on_listening_changed(enabled)
 
-    def _start_listening(self):
+    def _start_listening(self) -> None:
+        """Liga o microfone numa thread à parte (a calibração leva ~0,5 s)."""
         if self._stt.is_listening:
             return
-        # A calibração do microfone leva ~0,5 s: roda fora da thread do serviço
         threading.Thread(target=self._run_listener, name="listen-start", daemon=True).start()
 
-    def _run_listener(self):
+    def _run_listener(self) -> None:
+        """Calibra e começa a escutar, mandando o que ouvir para a thread do serviço."""
         try:
             self._stt.start(
                 on_text=lambda text: self._call(self._on_heard, text),
@@ -256,7 +278,8 @@ class AssistantService:
         except Exception as e:  # ex.: OSError quando não há microfone
             self._call(self._on_listening_failed, f"{type(e).__name__}: {e}")
 
-    def _on_heard(self, text):
+    def _on_heard(self, text: str) -> None:
+        """Decide o que fazer com a frase ouvida: eco, comando de parar, interrupção ou pergunta."""
         if self._speech_pending is not None or self._in_echo_window():
             # Escutando durante a própria fala: é você interrompendo ou é eco?
             if is_stop_command(text, self._config.get("assistant_name", "Pingo")):
@@ -269,14 +292,15 @@ class AssistantService:
             return  # ainda respondendo a pergunta anterior
         self._on_user_message(text)
 
-    def _in_echo_window(self):
+    def _in_echo_window(self) -> bool:
+        """Diz se ainda pode chegar eco: falando agora ou há menos de ECHO_WINDOW_S."""
         return self._speaking or time.monotonic() < self._spoken_until
 
-    def _on_listening_failed(self, message):
+    def _on_listening_failed(self, message: str) -> None:
+        """Trata uma falha da escuta: ignora se for pontual, desliga se nem começou."""
         print(f"[voz] {message}")
         if self._stt.is_listening:
             return  # falha pontual (ex.: internet caiu um instante): continua escutando
-        # Não conseguiu nem começar (ex.: sem microfone): desliga a opção
         self._config.set("listen_enabled", False)
         self._listener.on_listening_changed(False)
         self._listener.on_notice(self.MIC_ERROR)
