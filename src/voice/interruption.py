@@ -40,6 +40,17 @@ def _words(text: str) -> list[str]:
     return [w for w in normalize(text).split() if not w.isdigit()]
 
 
+def strip_wake_word(heard: str, wake_words: list[str]) -> str | None:
+    """Tira a palavra de ativação do começo da frase, ou devolve None se a frase não começa com uma."""
+    # Devolve o resto já normalizado: "Ei, Bob! Abre o Spotify" -> "abre o spotify"; só "Bob" -> ""
+    words: list[str] = normalize(heard).split()
+    wakes: list[list[str]] = sorted((normalize(wake).split() for wake in wake_words), key=len, reverse=True)
+    for wake in wakes:  # a mais longa primeiro: "ei bob" ganha de "bob"
+        if wake and words[:len(wake)] == wake:
+            return " ".join(words[len(wake):])
+    return None
+
+
 def is_stop_command(heard: str, assistant_name: str = "Bob") -> bool:
     """Diz se a frase só manda o Bob calar, como "Bob, para!" ou "chega"."""
     words: list[str] = normalize(heard).split()

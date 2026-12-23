@@ -8,7 +8,7 @@ from typing import Any
 from src.agent.bob import Bob
 from src.assistant.state import AssistantState
 from src.config import Config
-from src.voice.interruption import is_stop_command, looks_like_echo
+from src.voice.interruption import is_stop_command, looks_like_echo, strip_wake_word
 from src.voice.lip_sync import MouthFollower
 from src.voice.speech_to_text import SpeechToText
 from src.voice.text_to_speech import TextToSpeech
@@ -280,17 +280,33 @@ class AssistantService:
 
     def _on_heard(self, text: str) -> None:
         """Decide o que fazer com a frase ouvida: eco, comando de parar, interrupção ou pergunta."""
+        # Escuta tudo, sem precisar de palavra de ativação. Ela só serve para furar o filtro de eco:
+        # "Bob, ..." nunca é descartado como eco, mesmo parecido com o que ele está falando.
+        called: str | None = self._wake_command(text)
         if self._speech_pending is not None or self._in_echo_window():
             # Escutando durante a própria fala: é você interrompendo ou é eco?
-            if is_stop_command(text, self._config.get("assistant_name", "Bob")):
-                self._stop_speech()  # "para", "chega"...: só cala
+            if is_stop_command(text if called is None else called, self._config.get("assistant_name", "Bob")):
+                self._stop_speech()  # "para", "chega", "Bob, para"...: só cala
                 return
-            if self._config.get("echo_filter", True) and looks_like_echo(text, self._spoken_text):
+            if called is None and self._config.get("echo_filter", True) and looks_like_echo(text, self._spoken_text):
                 return  # o microfone pegou a voz do próprio Bob
             self._stop_speech()  # é você: para de falar e escuta a pergunta nova
+            if called == "":
+                return  # só "Bob!": ele para e fica esperando o pedido
         if self._state == AssistantState.THINKING:
             return  # ainda respondendo a pergunta anterior
         self._on_user_message(text)
+
+    def _wake_command(self, text: str) -> str | None:
+        """Devolve o pedido que vem depois da palavra de ativação, ou None se ela não foi dita."""
+        wake_words: list[str] = self._config.get("wake_words", [])
+        called: str | None = strip_wake_word(text, wake_words)
+        # Se a própria fala do Bob começa com a palavra ("Bob aqui!"), o eco dela também começaria:
+        # nesse caso só vale como chamado se não parecer eco
+        if (called is not None and strip_wake_word(self._spoken_text, wake_words) is not None
+                and looks_like_echo(text, self._spoken_text)):
+            return None
+        return called
 
     def _in_echo_window(self) -> bool:
         """Diz se ainda pode chegar eco: falando agora ou há menos de ECHO_WINDOW_S."""

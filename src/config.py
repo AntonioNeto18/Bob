@@ -32,6 +32,16 @@ DEFAULTS: dict[str, Any] = {
     "listen_enabled": False,                          # menu "Ouvir"
     "speak_enabled": False,                           # menu "Falar respostas"
     "echo_filter": True,                              # ignora a própria voz captada pelo microfone (desligue se usar fones)
+    # palavras de ativação
+    "wake_words": [
+        "Bob", 
+        "Ei Bob", 
+        "Oi Bob", 
+        "Ok Bob", 
+        "Olá Bob", 
+        "Fala Bob", 
+        "E aí Bob"
+    ],
     # Apelidos de aplicativos: nome falado -> nome no Menu Iniciar (ou caminho de um .exe fora dele)
     "apps": {
         "calculadora": "Calculator",

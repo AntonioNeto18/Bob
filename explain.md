@@ -118,10 +118,12 @@ Com a voz desligada, `_ask` chama direto `_show_answer(answer, IDLE)`: o "..." s
 
 O `SpeechToText` chama `on_text` na thread de escuta → `_call(_on_heard, text)` → na thread do serviço, `_on_heard` decide:
 
+Ele escuta tudo, sem precisar de palavra de ativação. As palavras de ativação (`wake_words` no config: "Bob", "Ei Bob", "Ok Bob"...) só servem para furar o filtro de eco: `_wake_command(text)` devolve o pedido que vem depois delas, ou `None` se a frase não começa com uma.
+
 1. Se ele está falando, esperando o áudio ficar pronto, ou falou há menos de 3 s:
-   - comando de parar ("para", "Bob, chega") → `_stop_speech()` e fim;
-   - parece eco da própria voz → ignora;
-   - senão é você interrompendo → `_stop_speech()` e segue.
+   - comando de parar ("para", "Bob, chega", "Ei Bob, para") → `_stop_speech()` e fim;
+   - sem palavra de ativação e parecido com a própria voz → é eco, ignora;
+   - senão é você interrompendo → `_stop_speech()` e segue. Se você disse só "Bob", ele para e espera o pedido.
 2. Se ainda está pensando na pergunta anterior → ignora.
 3. Senão → `_on_user_message(text)`, igual à pergunta digitada.
 
@@ -255,6 +257,7 @@ As funções com `@bob_tool` são as que o modelo vê; os docstrings (com a seç
 - `normalize(text)`: minúsculas, sem acentos, só letras, números e espaços. "Bob, Que HORAS são?" vira "bob que horas sao".
 - `looks_like_echo(heard, spoken)`: proporção das palavras ouvidas que aparecem na fala do Bob.
 - `_words(text)`: tira números da comparação, porque o Google reescreve ("14:05" vira "2:05 da tarde").
+- `strip_wake_word(heard, wake_words)`: se a frase começa com uma palavra de ativação, devolve o resto normalizado ("Ei, Bob! Abre o Spotify" → "abre o spotify"; só "Bob" → ""); senão `None`. Testa a mais longa primeiro ("ei bob" antes de "bob"). Só vale no começo: "o Bob é legal" e "bobagem" não ativam.
 - `is_stop_command(heard, assistant_name)`: remove o nome do começo ("Bob, para" → "para") e confere na lista. "para o natal faltam quantos dias" **não** é comando, porque compara a frase inteira.
 
 #### [lip_sync.py](src/voice/lip_sync.py): classe `MouthFollower`
@@ -320,6 +323,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_set_listening(enabled)`: salva, liga ou desliga o microfone e avisa.
 - `_start_listening()` / `_run_listener()`: a calibração demora, então roda numa thread descartável. `on_text` e `on_error` do microfone também voltam pelo `_call`.
 - `_on_heard(text)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
+- `_wake_command(text)`: o pedido depois da palavra de ativação, ou `None`. Se a própria fala do Bob começa com a palavra ("Bob aqui!"), uma frase parecida com ela continua sendo tratada como eco.
 - `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
 - `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
 
