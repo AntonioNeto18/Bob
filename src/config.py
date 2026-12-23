@@ -42,6 +42,7 @@ DEFAULTS: dict[str, Any] = {
         "Fala Bob", 
         "E aí Bob"
     ],
+    "weather_location": "",                          # cidade padrão do clima ("Recife"); vazio = descobre pelo IP
     # Apelidos de aplicativos: nome falado -> nome no Menu Iniciar (ou caminho de um .exe fora dele)
     "apps": {
         "calculadora": "Calculator",

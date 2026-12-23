@@ -216,6 +216,16 @@ As funções com `@bob_tool` são as que o modelo vê; os docstrings (com a seç
 - `_processes(app)` / `_belongs(...)`: acham os processos do app pelo nome do executável ou, nos apps da Store, pela pasta `WindowsApps\<pacote>_..._<publicador>`. O próprio Bob nunca entra na lista.
 - `_close(name, force)`: `taskkill` **sem** `/F` pede para fechar, como clicar no X (o app pode perguntar se quer salvar); com `force` mata o processo. Espera até `CLOSE_TIMEOUT_S`. Processos em `PROTECTED` (explorer.exe, svchost.exe...) nunca são fechados.
 
+#### [tools/weather.py](src/agent/tools/weather.py): clima de qualquer lugar
+
+- `get_weather(location, days)`: clima de agora e previsão de hoje até 6 dias à frente, pelo Open-Meteo (grátis e sem chave). `async`, com `aiohttp`, então não trava o loop do serviço.
+- `_resolve_place(...)`: lugar pedido → `weather_location` do config → localização pelo IP (`_place_from_ip`). O IP às vezes cai na cidade do provedor; nesse caso, preencha `weather_location`.
+- `_geocode(session, location)`: nome → coordenadas pela busca de cidades do Open-Meteo, em português. O que vem depois da vírgula ("Paris, França", "Cabo, PE") desempata entre cidades com o mesmo nome.
+- `_place_from_ip(session)`: tenta ipinfo.io e, se falhar, ipapi.co. Guarda o resultado por `IP_CACHE_S` (`_IpLocation`).
+- `_forecast(...)`: pede o clima atual e o diário com `timezone=auto`, para "hoje" e "amanhã" seguirem o fuso do lugar.
+- `_get_json(...)`: qualquer falha de rede vira `ValueError` com uma mensagem simples, que o modelo pode repassar.
+- `_describe`, `_describe_day`, `_day_name`, `_condition`: montam as frases; `WEATHER_CODES` traduz os códigos de tempo da OMS.
+
 ### 4.3 [src/voice/](src/voice/): ouvir e falar (sem Qt, reaproveitável)
 
 #### [speech_to_text.py](src/voice/speech_to_text.py): classe `SpeechToText`
