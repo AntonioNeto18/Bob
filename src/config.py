@@ -8,7 +8,7 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
 
-CONFIG_FILE: Path = BASE_DIR / "config.json"
+CONFIG_FILE: Path = BASE_DIR / "settings.json"
 ASSETS_DIR: Path = BASE_DIR / "assets"
 
 # Só tipos serializáveis em JSON (str, int, bool...). Caminhos ficam como texto relativo.

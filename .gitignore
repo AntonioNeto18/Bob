@@ -8,7 +8,7 @@ __pycache__/
 *.py[cod]
 
 # Configuração local do usuário (posição salva, preferências) e segredos
-config.json
+settings.json
 .env
 
 # Memória das conversas do Bob (histórico pessoal)
