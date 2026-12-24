@@ -1,6 +1,8 @@
+from typing import Any
+
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QMenu, QApplication
 from PySide6.QtGui import QAction, QScreen
-from PySide6.QtCore import Qt, QCoreApplication, QPoint, QRect
+from PySide6.QtCore import Qt, QCoreApplication, QEvent, QObject, QPoint, QRect, QTimer
 
 from src.assistant.service import AssistantService
 from src.assistant.state import AssistantState
@@ -11,6 +13,7 @@ from src.desktop.ui.character_state import CharacterState
 from src.desktop.ui.chat import Chat
 from src.desktop.ui.dialog import Dialog
 from src.desktop.ui.dialog_stack import DialogStack
+from src.desktop.ui.settings_window import SettingsWindow
 from src.desktop.ui.speaker import Speaker
 
 
@@ -24,9 +27,11 @@ class Interface(QWidget):
         self.character: Character = Character(self.config)
         self.dialogs: DialogStack = DialogStack(self.config, self)
         self.chat: Chat = Chat(self.config)
+        self.settings: SettingsWindow = SettingsWindow(self.config)
 
         self._drag_target: QPoint | None = None        # posição "desejada" do personagem durante o arraste
         self._chat_drag_target: QPoint | None = None   # idem, da janela de chat
+        self._settings_drag_target: QPoint | None = None  # idem, da janela de configurações
         self._thinking: Dialog | None = None           # balão "..." enquanto o Bob pensa
         self._state: AssistantState = AssistantState.IDLE  # último estado avisado pelo serviço
 
@@ -68,12 +73,23 @@ class Interface(QWidget):
         self.chat.close_requested.connect(self.chat.hide)
         self.chat.drag_moved.connect(self.on_chat_dragged)
         self.chat.drag_finished.connect(self.save_chat_position)
+        self.chat.settings_requested.connect(self.open_settings)
+
+        self.settings.applied.connect(self.apply_settings)
+        self.settings.restore_requested.connect(self.restore_settings)
+        self.settings.close_requested.connect(self.settings.hide)
+        self.settings.drag_moved.connect(self.on_settings_dragged)
+        self.settings.drag_finished.connect(self.save_settings_position)
+        # A janela de configurações fica por cima: se o personagem ou o chat forem ativados, ela volta à frente
+        self.installEventFilter(self)
+        self.chat.installEventFilter(self)
 
         self._events.user_message.connect(self.show_user_message)
         self._events.state_changed.connect(self.on_state_changed)
         self._events.answer.connect(self.say)
         self._events.notice.connect(self.say)
         self._events.mouth.connect(self.character.set_mouth)
+        self._events.listening_changed.connect(lambda enabled: self.settings.sync_value("listen_enabled", enabled))
 
     # --- Posição das janelas -----------------------------------------------
 
@@ -122,12 +138,28 @@ class Interface(QWidget):
         self._chat_drag_target = None
         self.config.set("chat_position", [self.chat.x(), self.chat.y()])
 
+    def place_settings(self) -> None:
+        """Põe as configurações na última posição salva ou no centro da tela."""
+        saved: list[int] | None = self.config.get("settings_position")
+        if saved:
+            self.settings.move(self.clamp_to_screen(self.settings, QPoint(*saved)))
+            return
+        screen: QRect = QApplication.primaryScreen().availableGeometry()
+        self.settings.move(screen.center() - QPoint(self.settings.width() // 2, self.settings.height() // 2))
+
+    def save_settings_position(self) -> None:
+        """Salva a posição das configurações no fim do arraste."""
+        self._settings_drag_target = None
+        self.config.set("settings_position", [self.settings.x(), self.settings.y()])
+
     def reset_position(self) -> None:
-        """Devolve o personagem e o chat para os cantos padrão."""
+        """Devolve o personagem e o chat para os cantos padrão e as configurações para o centro."""
         self.config.unset("position")
         self.config.unset("chat_position")
+        self.config.unset("settings_position")
         self.move_to_corner()
         self.place_chat()
+        self.place_settings()
         if self.dialogs:
             self.position_dialogs()
 
@@ -142,6 +174,15 @@ class Interface(QWidget):
             self.chat.hide()
         else:
             self.chat.show_and_focus()
+            if self.settings.isVisible():
+                self.settings.raise_()  # o chat abre embaixo das configurações
+
+    def on_settings_dragged(self, delta: QPoint) -> None:
+        """Move as configurações junto com o arraste pelo cabeçalho."""
+        if self._settings_drag_target is None:
+            self._settings_drag_target = self.settings.pos()
+        self._settings_drag_target += delta
+        self.settings.move(self.clamp_to_screen(self.settings, self._settings_drag_target))
 
     def on_character_dragged(self, delta: QPoint) -> None:
         """Move o personagem (e os balões) junto com o arraste."""
@@ -158,6 +199,42 @@ class Interface(QWidget):
             self._chat_drag_target = self.chat.pos()
         self._chat_drag_target += delta
         self.chat.move(self.clamp_to_screen(self.chat, self._chat_drag_target))
+
+    # --- Configurações -------------------------------------------------------
+
+    def open_settings(self) -> None:
+        """Abre as configurações (ou só as traz para a frente, se já estiverem abertas)."""
+        if not self.settings.isVisible():
+            self.settings.load()  # sempre abre com o que está salvo agora
+            self.place_settings()
+        self.settings.show_and_raise()
+
+    def apply_settings(self, values: dict[str, Any]) -> None:
+        """Salva os valores da janela de configurações e passa a usá-los."""
+        self.config.update(values)
+        self._use_new_settings()
+
+    def restore_settings(self) -> None:
+        """Volta as configurações ao padrão e passa a usá-las."""
+        self.config.restore_defaults()
+        self.settings.load()
+        self._use_new_settings()
+
+    def _use_new_settings(self) -> None:
+        """Redesenha o que depende das configurações e avisa o serviço."""
+        self.character.reload()
+        self.adjustSize()
+        self.move(self.clamp_to_screen(self, self.pos()))  # maior, ele pode ter passado da borda
+        self.chat.reload()
+        if self.dialogs:
+            self.position_dialogs()
+        self.service.reload_settings()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """Traz as configurações de volta para a frente quando o personagem ou o chat são ativados."""
+        if event.type() == QEvent.Type.WindowActivate and self.settings.isVisible():
+            QTimer.singleShot(0, self.settings.raise_)  # depois que o Windows terminar de trazer a outra janela
+        return False
 
     # --- Avisos do serviço -------------------------------------------------
 
@@ -230,9 +307,11 @@ class Interface(QWidget):
         speak: QAction = QAction("Falar respostas", menu, checkable=True)
         speak.setChecked(self.service.speaking_enabled)
         speak.toggled.connect(self.service.set_speaking)
+        speak.toggled.connect(lambda enabled: self.settings.sync_value("speak_enabled", enabled))
         menu.addAction(speak)
 
         menu.addSeparator()
+        menu.addAction("Configurações", self.open_settings)
         menu.addAction("Voltar para o canto", self.reset_position)
         menu.addSeparator()
         menu.addAction("Sair", QApplication.quit)
