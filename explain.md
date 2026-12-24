@@ -299,6 +299,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `on_notice(text)`: recado que não é resposta (erro de microfone, erro do agente).
 - `on_mouth(openness)`: abertura da boca, ~23 vezes por segundo.
 - `on_listening_changed(enabled)`: a escuta ligou ou desligou.
+- `on_sleeping_changed(sleeping)`: ele dormiu ou acordou.
 
 **`AssistantService`**, atributos do `__init__`:
 - `_state`: estado atual.
@@ -309,6 +310,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_spoken_text` / `_spoken_until`: o que ele falou e até quando ainda pode chegar eco.
 - `_loop` + `_thread`: o loop asyncio que roda `run_forever` na thread `assistant`.
 - `_speech`: executor de 1 thread, então as falas ficam em fila, uma por vez.
+- `_sleeping` / `_sleep_timer`: se está dormindo e o `TimerHandle` da contagem para dormir (`loop.call_later`), recomeçada a cada interação.
 
 **API pública** (pode ser chamada de qualquer thread):
 - `start()`: sobe a thread e liga a escuta se ela estava ligada.
@@ -316,11 +318,13 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `send(text)`: mensagem digitada.
 - `interrupt()`: devolve `True` se havia algo para calar (e cala). Lê o estado direto, porque é só uma leitura e a interface precisa da resposta na hora para decidir o clique.
 - `set_listening(enabled)` / `set_speaking(enabled)`: as opções do menu.
+- `sleeping` (propriedade): se está dormindo.
+- `notify_activity()`: a interface avisa que houve interação (clique, arraste, digitação, menu). Acorda e recomeça a contagem.
 - `shutdown(timeout)`: encerra tudo (ver [3.6](#36-encerramento)).
 
 **Internos** (rodam na thread `assistant`):
 - `_call(func, *args)`: `loop.call_soon_threadsafe`, **o único jeito de entrar na thread do serviço**. Depois do `shutdown`, não faz nada.
-- `_set_state(state)`: só avisa se mudou de verdade.
+- `_set_state(state)`: só avisa se mudou de verdade. Toda mudança de estado também chama `_touch()`: uma pergunta acorda o Bob, e a contagem para dormir recomeça quando ele termina.
 - `_on_user_message(text)`: se está falando, cancela a fala; avisa a mensagem; vai para THINKING; agenda `_ask`.
 - `async _ask(text)`: chama o agente. Se der erro: IDLE e o recado `AGENT_ERROR`. Se der certo: com voz, guarda em `_speech_pending`, cria um `Event` novo e manda `_speak` para a fila; sem voz, `_show_answer(answer, IDLE)`.
 - `_show_answer(text, state)`: muda o estado **antes** de mandar a resposta, para a interface já saber se é resposta falada ou só em texto.
@@ -338,14 +342,16 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_on_heard(text)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
 - `_wake_command(text)`: o pedido depois da palavra de ativação, ou `None`. Se a própria fala do Bob começa com a palavra ("Bob aqui!"), uma frase parecida com ela continua sendo tratada como eco.
 - `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
-- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se o idioma mudou (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso.
+- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se o idioma mudou (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso. No fim chama `_touch()`, porque `sleep_after` pode ter mudado.
+- `_touch()`: acorda (avisa `on_sleeping_changed(False)` se estava dormindo), cancela a contagem e agenda `_fall_asleep` para daqui a `sleep_after` segundos. Com `0`, não agenda: nunca dorme.
+- `_fall_asleep()`: se estiver pensando, falando ou com fala pendente, só recomeça a contagem (por segurança, já que `_set_state` também a recomeça). Senão marca `_sleeping` e avisa `on_sleeping_changed(True)`.
 - `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
 
 ### 4.5 [src/desktop/](src/desktop/): só exibição (PySide6)
 
 #### [service_bridge.py](src/desktop/service_bridge.py): classe `ServiceBridge`
 
-Herda de `QObject` **e** de `AssistantListener`. Cada `on_...` só faz `sinal.emit(...)`. O pulo do gato: um sinal emitido em outra thread e conectado a um objeto da thread da interface chega **na fila da thread da interface** (conexão "queued"). Assim a tela nunca é mexida fora da thread dela. Nenhuma decisão aqui.
+Herda de `QObject` **e** de `AssistantListener`. Cada `on_...` só faz `sinal.emit(...)`. O pulo do gato: um sinal emitido em outra thread e conectado a um objeto da thread da interface chega **na fila da thread da interface** (conexão "queued"). Assim a tela nunca é mexida fora da thread dela. Nenhuma decisão aqui. Um sinal por aviso do listener, incluindo `sleeping_changed(bool)`.
 
 #### [interface.py](src/desktop/interface.py): classe `Interface`
 
@@ -375,7 +381,9 @@ Avisos do serviço:
   - SPEAKING: tira o "...", animação TALKING e liga a boca sincronizada.
   - IDLE: tira o "...", desliga a boca, animação parada.
 - `say(message)`: fala do Bob: balão em cima dele **e** mensagem no chat. Se estiver IDLE (resposta só em texto), usa a animação de fala enquanto o balão estiver aberto.
-- `on_dialogs_emptied()`: último balão sumiu e está IDLE, então volta à animação parada.
+- `on_dialogs_emptied()`: último balão sumiu e está IDLE, então volta à animação parada (ou à de dormir, se ele adormeceu enquanto o balão estava aberto).
+- `on_sleeping_changed(sleeping)`: dormindo, toca a animação SLEEPING; ao acordar, volta à parada só se estiver IDLE e sem balões (senão a animação certa já está tocando).
+- `notify_activity()` do serviço é chamado no clique no Bob, no começo de um arraste do Bob ou do chat, ao abrir o menu ou as configurações, e a cada tecla no chat (`chat.typing`).
 
 Posição dos balões:
 - `position_dialogs()` / `_dialog_anchor()`: os balões partem do retângulo do personagem.
@@ -463,7 +471,7 @@ Cuida de vários balões ao mesmo tempo.
 
 A janela de conversa estilo WhatsApp: cabeçalho azul (avatar, nome, "online"/"digitando...", X), mensagens no meio e campo de texto embaixo. Só exibe e emite sinais; quem abre, fecha e posiciona é a `Interface`.
 
-Sinais: `submitted(str)` (Enter ou ➤), `close_requested` (X), `settings_requested` (engrenagem), `drag_moved(QPoint)` e `drag_finished` (arraste pelo cabeçalho).
+Sinais: `submitted(str)` (Enter ou ➤), `typing` (cada tecla no campo, para o Bob não dormir enquanto você escreve), `close_requested` (X), `settings_requested` (engrenagem), `drag_moved(QPoint)` e `drag_finished` (arraste pelo cabeçalho).
 
 - `__init__(config)`: janela sem moldura, transparente e de tamanho fixo. O painel branco arredondado é desenhado no `paintEvent` (janela transparente não pinta o fundo pelo stylesheet). As margens do layout deixam espaço para a borda e a sombra.
 - `add_message(text, speaker)`: cria um `_MessageBubble` e o coloca numa linha com um espaço elástico (`addStretch`) do lado oposto. Por isso as suas ficam à direita e as do Bob à esquerda. `insertLayout(count() - 1, ...)` insere antes do espaço elástico final, que mantém as mensagens no topo enquanto são poucas.
@@ -490,7 +498,8 @@ Sinais: `applied(dict)` (valores validados), `restore_requested` (confirmou rest
 - `_read(field)` / `_write(field, value)`: convertem entre o campo e o formato do `settings.json`: `20` ↔ `"+20%"`, `15` ↔ `"+15Hz"`, `"Bob, Ei Bob"` ↔ `["Bob", "Ei Bob"]` e as linhas `apelido = nome` ↔ dicionário.
 - `load()`: preenche os campos com o que está salvo e guarda esse estado em `_saved`. `is_dirty()` compara os campos com `_saved`, já no mesmo formato.
 - `sync_value(key, value)`: atualiza um campo que mudou por fora sem marcá-lo como alterado.
-- `_apply()`: `_problems()` confere nome, modelo e endereço obrigatórios e se os arquivos e pastas existem (resolvidos a partir do `BASE_DIR`, como o `Config` faz). Com problema, avisa e não aplica; senão emite `applied`.
+- `_apply()`: `_problems()` confere nome, modelo e endereço obrigatórios e se os arquivos e pastas existem (resolvidos a partir do `BASE_DIR`, como o `Config` faz). Com problema, avisa e não aplica; senão emite `applied`. Devolve se aplicou.
+- `_on_apply_clicked()`: o botão **Aplicar**. Chama `_apply()` e, se deu certo, emite `close_requested` (a janela fecha); com erro ela continua aberta.
 - `_on_close_clicked()`: sem mudanças, fecha. Com mudanças, pergunta: **Salvar** (aplica e fecha, ou fica aberta se houver erro), **Descartar** (recarrega o salvo e fecha) ou **Cancelar**.
 - `_on_restore_clicked()`: pede confirmação e emite `restore_requested`.
 - `_browse(field, line)`: abre o seletor do Windows; caminhos de dentro do projeto viram relativos (`_relative`), para o projeto poder mudar de pasta.
@@ -511,7 +520,7 @@ O visual compartilhado pelo chat e pelas configurações: cores (`INK`, `BLUE`..
 
 #### [ui/character_state.py](src/desktop/ui/character_state.py)
 
-`CharacterState` (IDLE, TALKING, LISTENING): qual **animação** o personagem toca. O nome vira o arquivo: `LISTENING` → `assets/character/listening.webp`. Fica na UI porque é detalhe de exibição. Não confunda com `AssistantState` (o que o assistente está **fazendo**): a `Interface` traduz um no outro (THINKING → animação LISTENING).
+`CharacterState` (IDLE, TALKING, LISTENING, SLEEPING): qual **animação** o personagem toca. O nome vira o arquivo: `LISTENING` → `assets/character/listening.webp`. Fica na UI porque é detalhe de exibição. Não confunda com `AssistantState` (o que o assistente está **fazendo**): a `Interface` traduz um no outro (THINKING → animação LISTENING).
 
 #### [ui/speaker.py](src/desktop/ui/speaker.py) e [ui/tail_direction.py](src/desktop/ui/tail_direction.py)
 
@@ -520,7 +529,7 @@ Enums simples: `Speaker` (BOB, USER) diz de quem é a mensagem no chat (cor e la
 ### 4.6 Assets
 
 - `assets/assistant.png`: imagem estática de reserva.
-- `assets/character/idle.webp`, `talking.webp`, `listening.webp`: uma animação por `CharacterState`.
+- `assets/character/idle.webp`, `talking.webp`, `listening.webp`, `sleeping.webp`: uma animação por `CharacterState`. A de dormir tem olhos fechados, a boca respirando, a antena apagada e três "Z" subindo.
 - `assets/ui/gear.svg`, `chevron-down.svg`, `check.svg`: ícones das janelas (engrenagem, setinha das listas e "check" das caixinhas).
 - `assets/character/lipsync.webp`: **não** é tocado em sequência. É um "atlas" de 16 quadros que o `Character` escolhe pelo volume da voz.
 
@@ -579,5 +588,4 @@ Os prints vêm das threads do serviço, o que num terminal não é problema (nã
 ## 7. Pontos de atenção que encontrei escrevendo isto
 
 - **`SpeechToText.paused`**: não é mais usado (sobrou da versão que pausava a escuta enquanto falava).
-- **`ServiceBridge.listening_changed`**: o sinal existe, mas a `Interface` não o conecta. O menu lê a config toda vez que abre, então já mostra certo. Fica disponível para outra interface.
 - **Logs com `print`**: erros vão para o console (`[bob]`, `[voz]`, `[config]`). Se um dia empacotar como `.exe` sem console, vale trocar por `logging` gravando num arquivo.

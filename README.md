@@ -29,8 +29,8 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
   - dá para interromper clicando nele, falando por cima ou dizendo "para", "chega" ou "Bob, para";
   - o microfone também capta a voz do próprio Bob, então frases parecidas com o que ele está falando são descartadas como eco. Começar com uma palavra de ativação ("Bob", "Ei Bob", "Ok Bob"...) garante que a frase nunca seja confundida com eco.
 - **Chat:** clicar no Bob abre uma janela de conversa estilo WhatsApp no canto inferior esquerdo, onde você digita e vê o histórico da sessão; clicar de novo ou no X fecha.
-- **Balões e animações:** cada resposta aparece num balão de fala cartoon que se ajusta ao texto, sobe ou desce conforme o espaço na tela e some sozinho. Até 4 balões se empilham. Parado, ele respira e pisca; pensando, olha para os lados com a antena acesa; ao ser clicado, balança.
-- **Configurações sem editar arquivo:** a engrenagem do chat (ou **Configurações** no menu do botão direito) abre uma janela com todas as opções do `settings.json` em campos. **Aplicar** salva e já passa a valer, sem reiniciar: tamanho do personagem, voz, idioma, modelo, memória... **Restaurar padrão** volta tudo ao original. Fechar com mudanças não aplicadas pergunta se você quer salvar.
+- **Balões e animações:** cada resposta aparece num balão de fala cartoon que se ajusta ao texto, sobe ou desce conforme o espaço na tela e some sozinho. Até 4 balões se empilham. Parado, ele respira e pisca; pensando, olha para os lados com a antena acesa; ao ser clicado, balança. Depois de 40 s sem nenhuma interação ele dorme, com os olhos fechados e uns "Z" flutuando, e acorda assim que você clica, digita, fala ou mexe nele (o tempo muda nas configurações).
+- **Configurações sem editar arquivo:** a engrenagem do chat (ou **Configurações** no menu do botão direito) abre uma janela com todas as opções do `settings.json` em campos. **Aplicar** salva, fecha a janela e já passa a valer, sem reiniciar: tamanho do personagem, voz, idioma, modelo, memória... **Restaurar padrão** volta tudo ao original. Fechar com mudanças não aplicadas pergunta se você quer salvar.
 - **Lembra onde ficou:** o personagem, o chat e as configurações podem ser arrastados, e a posição de cada um é salva. Se a tela mudar (outro monitor, outra resolução), eles são puxados de volta para dentro.
 - **Também pelo terminal:** o mesmo agente, com as mesmas ferramentas e a mesma memória, roda num chat de linha de comando.
 
@@ -48,9 +48,9 @@ Todas as telas estão em [Telas](#telas).
 
 ### Personagem
 
-| Parado | Pensando | Respondendo |
-|:---:|:---:|:---:|
-| <img src="docs/telas/parado.png" alt="Bob parado" width="180" /> | <img src="docs/telas/pensando.png" alt="Bob pensando, com o balão de reticências" width="180" /> | <img src="docs/telas/falando.png" alt="Bob respondendo num balão de fala" width="180" /> |
+| Parado | Pensando | Respondendo | Dormindo |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/telas/parado.png" alt="Bob parado" width="180" /> | <img src="docs/telas/pensando.png" alt="Bob pensando, com o balão de reticências" width="180" /> | <img src="docs/telas/falando.png" alt="Bob respondendo num balão de fala" width="180" /> | <img src="docs/telas/dormindo.png" alt="Bob dormindo, de olhos fechados e com Z flutuando" width="180" /> |
 
 ### Chat
 
@@ -157,6 +157,8 @@ Digite `sair`, `exit` ou `quit` (ou Ctrl+C) para encerrar. A memória é a mesma
 - Se ele estiver falando alto e não te ouvir, comece com "Bob", "Ei Bob", "Oi Bob", "Ok Bob", "Olá Bob", "Fala Bob" ou "E aí Bob". Enquanto ele fala, só "Bob" faz ele parar e esperar o seu pedido.
 - Durante a fala e até 3 s depois dela, frases muito parecidas com o que ele disse são tratadas como eco e ignoradas. Com fones de ouvido isso não é necessário: desligue `echo_filter`.
 
+**Sono:** depois de `sleep_after` segundos (40 por padrão) sem interação, o Bob dorme. Qualquer interação o acorda e recomeça a contagem: clicar nele, arrastá-lo ou arrastar o chat, digitar no chat, abrir o menu ou as configurações, ou falar algo que ele entenda como pedido. Enquanto pensa ou fala ele não dorme. Com `0`, ele nunca dorme.
+
 ## Configuração
 
 ### `.env`
@@ -174,7 +176,7 @@ O `.env` não vai para o Git.
 As preferências ficam em `settings.json`, na raiz do projeto. Ele é criado na primeira vez que algo é salvo (ao arrastar o Bob ou mudar uma opção) e não vai para o Git. Todas as chaves são opcionais; o que faltar usa o padrão abaixo.
 
 O jeito mais fácil de mudar é pela janela de **Configurações** (engrenagem do chat ou menu do botão direito):
-- **Aplicar** fica habilitado quando há mudanças. Ele confere os campos (nome, modelo e endereço da API não podem ficar vazios, e os arquivos e pastas precisam existir), grava o `settings.json` e já passa a valer, sem reiniciar. A fala em andamento é interrompida, porque a voz é recriada.
+- **Aplicar** fica habilitado quando há mudanças. Ele confere os campos (nome, modelo e endereço da API não podem ficar vazios, e os arquivos e pastas precisam existir), grava o `settings.json`, fecha a janela e já passa a valer, sem reiniciar. Se algum campo estiver errado, a janela continua aberta mostrando o problema. A fala em andamento é interrompida, porque a voz é recriada.
 - **Restaurar padrão** pede confirmação e volta tudo aos valores abaixo. As posições das janelas são mantidas.
 - Fechar no X com mudanças não aplicadas pergunta se você quer **Salvar**, **Descartar** ou **Cancelar**.
 
@@ -190,6 +192,7 @@ Se editar o arquivo à mão, feche e abra o Bob depois.
 | `margin` | `20` | Distância da borda da tela, em pixels |
 | `dialog_duration` | `3000` | Quanto tempo cada balão fica na tela, em milissegundos |
 | `max_dialogs` | `4` | Máximo de balões empilhados; acima disso, o mais antigo sai |
+| `sleep_after` | `40` | Segundos sem interação até ele dormir; `0` desliga o sono |
 | `position` / `chat_position` / `settings_position` | — | Últimas posições do personagem, do chat e das configurações, salvas automaticamente |
 | **Agente** | | |
 | `model` | `"openai/gpt-oss-20b"` | Modelo do Groq |
@@ -224,6 +227,6 @@ Exemplo:
 
 ### Animações
 
-Cada estado do personagem usa o arquivo `<character_folder>/<estado>.webp`: `idle.webp` (parado), `listening.webp` (pensando) e `talking.webp` (falando). A boca sincronizada com a voz vem de `lipsync.webp`, com 16 quadros: 8 aberturas de boca com os olhos abertos e as mesmas 8 com os olhos fechados, para ele piscar enquanto fala.
+Cada estado do personagem usa o arquivo `<character_folder>/<estado>.webp`: `idle.webp` (parado), `listening.webp` (pensando), `talking.webp` (falando) e `sleeping.webp` (dormindo). A boca sincronizada com a voz vem de `lipsync.webp`, com 16 quadros: 8 aberturas de boca com os olhos abertos e as mesmas 8 com os olhos fechados, para ele piscar enquanto fala.
 
 Se faltar a animação de um estado, ele usa `idle.webp`; se faltarem todas, usa a imagem estática. Prefira **WebP animado** a GIF: o GIF só tem transparência de 1 bit e deixa a borda do personagem serrilhada por cima do papel de parede.
