@@ -1,3 +1,4 @@
+import copy
 import json
 import sys
 from pathlib import Path
@@ -52,9 +53,12 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
+# Posições das janelas, salvas sozinhas ao arrastar: não são preferências, então "Restaurar padrão" as mantém
+WINDOW_STATE_KEYS: set[str] = {"position", "chat_position", "settings_position"}
+
 
 class Config:
-    """Configurações do app: os padrões de DEFAULTS sobrepostos pelo que está salvo no config.json."""
+    """Configurações do app: os padrões de DEFAULTS sobrepostos pelo que está salvo no settings.json."""
 
     def __init__(self, config_file: Path | str = CONFIG_FILE) -> None:
         """Carrega a configuração do arquivo indicado."""
@@ -62,8 +66,8 @@ class Config:
         self.config_data: dict[str, Any] = self.load_config()
 
     def load_config(self) -> dict[str, Any]:
-        """Lê o config.json por cima dos padrões, sem quebrar se o arquivo estiver corrompido."""
-        data: dict[str, Any] = dict(DEFAULTS)  # cópia, para não alterar o DEFAULTS original
+        """Lê o settings.json por cima dos padrões, sem quebrar se o arquivo estiver corrompido."""
+        data: dict[str, Any] = copy.deepcopy(DEFAULTS)  # cópia, para não alterar o DEFAULTS original
         if self.config_file.exists():
             try:
                 with open(self.config_file, "r", encoding="utf-8") as f:
@@ -73,7 +77,7 @@ class Config:
         return data
 
     def save_config(self) -> None:
-        """Grava todas as configurações no config.json."""
+        """Grava todas as configurações no settings.json."""
         with open(self.config_file, "w", encoding="utf-8") as f:
             json.dump(self.config_data, f, indent=4, ensure_ascii=False)
 
@@ -86,11 +90,23 @@ class Config:
         self.config_data[key] = value
         self.save_config()
 
+    def update(self, values: dict[str, Any]) -> None:
+        """Muda várias configurações de uma vez e salva uma vez só."""
+        self.config_data.update(copy.deepcopy(values))
+        self.save_config()
+
+    def restore_defaults(self) -> None:
+        """Volta todas as preferências aos padrões, mantendo a posição das janelas."""
+        kept: dict[str, Any] = {key: value for key, value in self.config_data.items() if key in WINDOW_STATE_KEYS}
+        self.config_data = copy.deepcopy(DEFAULTS)
+        self.config_data.update(kept)
+        self.save_config()
+
     def unset(self, key: str) -> None:
         """Apaga a chave salva, voltando ao padrão se houver."""
         self.config_data.pop(key, None)
         if key in DEFAULTS:
-            self.config_data[key] = DEFAULTS[key]
+            self.config_data[key] = copy.deepcopy(DEFAULTS[key])
         self.save_config()
 
     def path(self, key: str) -> Path | None:
