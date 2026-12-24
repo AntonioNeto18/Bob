@@ -43,6 +43,8 @@ SECTIONS: list[tuple[str, list[_Field]]] = [
         _Field("dialog_duration", "Tempo do balão", "Quanto tempo cada balão de fala fica na tela.",
                "int", 1000, 30000, 500, " ms"),
         _Field("max_dialogs", "Balões empilhados", "Acima disso, o mais antigo some.", "int", 1, 10),
+        _Field("sleep_after", "Dormir depois de", "Sem nenhuma interação por esse tempo, ele dorme. 0 = nunca dorme.",
+               "int", 0, 3600, 5, " s"),
         _Field("assistant_image", "Imagem estática", "Usada sem animação e no avatar do chat.", "file"),
         _Field("character_folder", "Pasta das animações", "Com idle.webp, listening.webp, talking.webp...",
                "folder"),
@@ -387,7 +389,7 @@ class SettingsWindow(QWidget):
         self._apply_button.setFont(font(13, QFont.Weight.Bold))
         self._apply_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._apply_button.setStyleSheet(PRIMARY_BUTTON)
-        self._apply_button.clicked.connect(self._apply)
+        self._apply_button.clicked.connect(self._on_apply_clicked)
         row.addWidget(self._apply_button)
         return box
 
@@ -445,6 +447,11 @@ class SettingsWindow(QWidget):
         self._saved = values
         self._update_status()
         return True
+
+    def _on_apply_clicked(self) -> None:
+        """Aplica e, se deu certo, fecha a janela."""
+        if self._apply():
+            self.close_requested.emit()
 
     def _on_restore_clicked(self) -> None:
         """Pergunta antes de voltar tudo para o padrão."""
