@@ -24,6 +24,7 @@ class Chat(QWidget):
     submitted: Signal = Signal(str)          # mensagem enviada (Enter ou botão)
     close_requested: Signal = Signal()       # clicou no X
     settings_requested: Signal = Signal()    # clicou na engrenagem
+    typing: Signal = Signal()                # digitou no campo de mensagem
     drag_moved: Signal = Signal(QPoint)      # deslocamento do arraste pelo cabeçalho
     drag_finished: Signal = Signal()
 
@@ -198,6 +199,7 @@ class Chat(QWidget):
             QLineEdit:disabled {{ color: {MUTED}; }}
         """)
         self._input.returnPressed.connect(self._submit)
+        self._input.textEdited.connect(self.typing)
         row.addWidget(self._input, 1)
 
         self._send = QPushButton("➤")

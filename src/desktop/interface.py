@@ -34,6 +34,7 @@ class Interface(QWidget):
         self._settings_drag_target: QPoint | None = None  # idem, da janela de configurações
         self._thinking: Dialog | None = None           # balão "..." enquanto o Bob pensa
         self._state: AssistantState = AssistantState.IDLE  # último estado avisado pelo serviço
+        self._sleeping: bool = False                       # último aviso de sono do serviço
 
         self._events: ServiceBridge = ServiceBridge()  # avisos do serviço, já na thread da interface
         self.service: AssistantService = AssistantService(self.config, self._events)
@@ -74,6 +75,7 @@ class Interface(QWidget):
         self.chat.drag_moved.connect(self.on_chat_dragged)
         self.chat.drag_finished.connect(self.save_chat_position)
         self.chat.settings_requested.connect(self.open_settings)
+        self.chat.typing.connect(self.service.notify_activity)
 
         self.settings.applied.connect(self.apply_settings)
         self.settings.restore_requested.connect(self.restore_settings)
@@ -90,6 +92,7 @@ class Interface(QWidget):
         self._events.notice.connect(self.say)
         self._events.mouth.connect(self.character.set_mouth)
         self._events.listening_changed.connect(lambda enabled: self.settings.sync_value("listen_enabled", enabled))
+        self._events.sleeping_changed.connect(self.on_sleeping_changed)
 
     # --- Posição das janelas -----------------------------------------------
 
@@ -167,6 +170,7 @@ class Interface(QWidget):
 
     def on_character_clicked(self) -> None:
         """Abre ou fecha o chat, ou só interrompe o Bob se ele estiver falando."""
+        self.service.notify_activity()  # acorda, se estiver dormindo
         self.character.shake()
         if self.service.interrupt():
             return
@@ -188,6 +192,7 @@ class Interface(QWidget):
         """Move o personagem (e os balões) junto com o arraste."""
         if self._drag_target is None:  # primeiro movimento do arraste
             self._drag_target = self.pos()
+            self.service.notify_activity()
         self._drag_target += delta
         self.move(self.clamp_to_screen(self, self._drag_target))
         if self.dialogs:
@@ -197,6 +202,7 @@ class Interface(QWidget):
         """Move o chat junto com o arraste pelo cabeçalho."""
         if self._chat_drag_target is None:
             self._chat_drag_target = self.chat.pos()
+            self.service.notify_activity()
         self._chat_drag_target += delta
         self.chat.move(self.clamp_to_screen(self.chat, self._chat_drag_target))
 
@@ -204,6 +210,7 @@ class Interface(QWidget):
 
     def open_settings(self) -> None:
         """Abre as configurações (ou só as traz para a frente, se já estiverem abertas)."""
+        self.service.notify_activity()
         if not self.settings.isVisible():
             self.settings.load()  # sempre abre com o que está salvo agora
             self.place_settings()
@@ -273,6 +280,14 @@ class Interface(QWidget):
     def on_dialogs_emptied(self) -> None:
         """Volta o personagem a ficar parado quando o último balão some."""
         if self._state == AssistantState.IDLE:
+            self.character.set_state(CharacterState.SLEEPING if self._sleeping else CharacterState.IDLE)
+
+    def on_sleeping_changed(self, sleeping: bool) -> None:
+        """Toca a animação de dormir, ou volta à parada ao acordar."""
+        self._sleeping = sleeping
+        if sleeping:
+            self.character.set_state(CharacterState.SLEEPING)
+        elif self._state == AssistantState.IDLE and not self.dialogs:
             self.character.set_state(CharacterState.IDLE)
 
     # --- Posição dos balões ------------------------------------------------
@@ -297,6 +312,7 @@ class Interface(QWidget):
 
     def show_menu(self, global_pos: QPoint) -> None:
         """Abre o menu do botão direito."""
+        self.service.notify_activity()
         menu: QMenu = QMenu(self)
 
         listen: QAction = QAction("Ouvir", menu, checkable=True)

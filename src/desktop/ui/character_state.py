@@ -9,3 +9,4 @@ class CharacterState(Enum):
     IDLE = auto()
     TALKING = auto()
     LISTENING = auto()
+    SLEEPING = auto()
