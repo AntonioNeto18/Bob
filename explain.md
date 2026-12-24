@@ -150,9 +150,12 @@ O chat também fecha pelo X do cabeçalho.
 
 **Classe `Config`**
 - `__init__(config_file)`: guarda o caminho e já carrega os dados.
-- `load_config()`: `dict(DEFAULTS)` faz uma **cópia** (alterar `data` não altera `DEFAULTS`); depois `data.update(json...)` sobrepõe com o que estiver salvo. JSON quebrado não derruba o app: avisa e usa os padrões.
+- `WINDOW_STATE_KEYS`: as posições das janelas (`position`, `chat_position`, `settings_position`). Não são preferências, então "Restaurar padrão" as mantém.
+- `load_config()`: `copy.deepcopy(DEFAULTS)` faz uma **cópia** completa (alterar `data`, inclusive listas e dicionários como `wake_words` e `apps`, não altera `DEFAULTS`); depois `data.update(json...)` sobrepõe com o que estiver salvo. JSON quebrado não derruba o app: avisa e usa os padrões.
 - `save_config()`: grava tudo. `ensure_ascii=False` mantém acentos legíveis no arquivo.
 - `get(key, default)` / `set(key, value)`: `set` salva no disco na hora.
+- `update(values)`: muda várias chaves e salva uma vez só. Usado pelo **Aplicar** das configurações.
+- `restore_defaults()`: volta tudo para `DEFAULTS`, mantendo `WINDOW_STATE_KEYS`. Usado pelo **Restaurar padrão**.
 - `unset(key)`: apaga a chave (volta ao padrão, se houver). Usado no "Voltar para o canto".
 - `path(key)`: transforma um caminho relativo salvo na config em caminho absoluto a partir do `BASE_DIR`.
 
@@ -335,6 +338,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_on_heard(text)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
 - `_wake_command(text)`: o pedido depois da palavra de ativação, ou `None`. Se a própria fala do Bob começa com a palavra ("Bob aqui!"), uma frase parecida com ela continua sendo tratada como eco.
 - `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
+- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se o idioma mudou (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso.
 - `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
 
 ### 4.5 [src/desktop/](src/desktop/): só exibição (PySide6)
@@ -356,7 +360,8 @@ Posição das janelas:
 - `place_chat()`: o mesmo para o chat (`chat_position` na config), com o canto inferior **esquerdo** como padrão.
 - `clamp_to_screen(window, pos)`: vale para qualquer janela (personagem ou chat). Usa o monitor onde está o **centro** dela e limita x e y para não sair da tela.
 - `save_position()` / `save_chat_position()`: fim do arraste, então salva.
-- `reset_position()`: "Voltar para o canto" devolve personagem e chat aos cantos padrão.
+- `place_settings()` / `save_settings_position()` / `on_settings_dragged(delta)`: o mesmo para a janela de configurações, com o **centro** da tela como padrão.
+- `reset_position()`: "Voltar para o canto" devolve personagem e chat aos cantos padrão e as configurações ao centro.
 
 Reações ao personagem e ao chat:
 - `on_character_clicked()`: ver [3.5](#35-clique-no-bob).
@@ -377,8 +382,16 @@ Posição dos balões:
 - `_character_rect()`: `mapToGlobal` converte a posição do personagem para coordenadas da **tela** (os balões são janelas próprias, então precisam de coordenadas da tela).
 - `_screen_area()`: área útil do monitor atual.
 
+Configurações:
+- `open_settings()`: chamado pela engrenagem do chat e pelo menu. Se a janela estava fechada, recarrega os campos com o que está salvo e posiciona; depois traz para a frente.
+- `apply_settings(values)`: `config.update(values)` e `_use_new_settings()`.
+- `restore_settings()`: `config.restore_defaults()`, recarrega os campos e `_use_new_settings()`.
+- `_use_new_settings()`: `character.reload()` (tamanho e imagens), ajusta a janela e a puxa para dentro da tela, `chat.reload()` (nome e avatar), reposiciona os balões e chama `service.reload_settings()`.
+- `eventFilter(obj, event)`: instalado no personagem e no chat. Quando um deles é ativado com as configurações abertas, as configurações voltam para a frente (`QTimer.singleShot(0, ...)` espera o Windows terminar de trazer a outra janela).
+- `_events.listening_changed` e a opção "Falar respostas" chamam `settings.sync_value(...)`, para a janela não mostrar um valor velho se a opção mudar pelo menu ou se o microfone falhar.
+
 Menu:
-- `show_menu(global_pos)`: "Ouvir" e "Falar respostas" são opções marcáveis que chamam o serviço; depois "Voltar para o canto" e "Sair". `menu.exec(...)` bloqueia até escolher.
+- `show_menu(global_pos)`: "Ouvir" e "Falar respostas" são opções marcáveis que chamam o serviço; depois "Configurações", "Voltar para o canto" e "Sair". `menu.exec(...)` bloqueia até escolher.
 
 #### [ui/character.py](src/desktop/ui/character.py): classe `Character`
 
@@ -388,6 +401,7 @@ Sinais: `clicked`, `drag_moved(QPoint)` (o deslocamento), `drag_finished`, `menu
 
 Animações por estado:
 - `set_state(state)`: troca o arquivo do `QMovie` e toca; se o arquivo for inválido, usa a imagem estática.
+- `reload()`: depois de mudar as configurações, aplica o tamanho novo, esquece os quadros da boca guardados (estavam no tamanho e na pasta antigos) e recarrega a animação do estado atual.
 - `_animation_path(state)`: `<pasta>/<estado>.webp`, senão `idle.webp`, senão `None`. `dict.fromkeys(...)` evita procurar `idle` duas vezes.
 - `_on_frame_changed()`: cada quadro novo vira `_pixmap` redimensionado. Durante a boca sincronizada, ignora (quem escolhe o quadro é a voz).
 - `load_static_image()`: fallback; se a imagem também faltar, levanta exceção (é um erro de instalação, não algo para esconder).
@@ -449,20 +463,51 @@ Cuida de vários balões ao mesmo tempo.
 
 A janela de conversa estilo WhatsApp: cabeçalho azul (avatar, nome, "online"/"digitando...", X), mensagens no meio e campo de texto embaixo. Só exibe e emite sinais; quem abre, fecha e posiciona é a `Interface`.
 
-Sinais: `submitted(str)` (Enter ou ➤), `close_requested` (X), `drag_moved(QPoint)` e `drag_finished` (arraste pelo cabeçalho).
+Sinais: `submitted(str)` (Enter ou ➤), `close_requested` (X), `settings_requested` (engrenagem), `drag_moved(QPoint)` e `drag_finished` (arraste pelo cabeçalho).
 
 - `__init__(config)`: janela sem moldura, transparente e de tamanho fixo. O painel branco arredondado é desenhado no `paintEvent` (janela transparente não pinta o fundo pelo stylesheet). As margens do layout deixam espaço para a borda e a sombra.
 - `add_message(text, speaker)`: cria um `_MessageBubble` e o coloca numa linha com um espaço elástico (`addStretch`) do lado oposto. Por isso as suas ficam à direita e as do Bob à esquerda. `insertLayout(count() - 1, ...)` insere antes do espaço elástico final, que mantém as mensagens no topo enquanto são poucas.
 - `set_busy(busy)`: "digitando..." no cabeçalho, campo e botão desabilitados; ao terminar, devolve o foco ao campo.
 - `show_and_focus()`: `activateWindow()` é necessário porque janela `Tool` sem moldura não recebe teclado sozinha.
-- `_build_header()`: o avatar, o nome e o status recebem `WA_TransparentForMouseEvents`, então arrastar por cima deles arrasta a janela. O X é um botão, que recebe os próprios cliques (não arrasta). `DragDetector(header)`: só o cabeçalho arrasta, para não atrapalhar a seleção de texto nas mensagens.
+- `reload()`: relê nome e avatar depois de mudar as configurações.
+- `_build_header()`: o avatar, o nome e o status recebem `WA_TransparentForMouseEvents`, então arrastar por cima deles arrasta a janela. A engrenagem e o X são botões, que recebe os próprios cliques (não arrasta). `DragDetector(header)`: só o cabeçalho arrasta, para não atrapalhar a seleção de texto nas mensagens.
 - `_build_messages()`: `QScrollArea` com a lista. `rangeChanged → setValue(maximum)`: sempre que entra mensagem nova (o conteúdo cresce), rola até o fim. Começa com "Diga oi para o Bob! 👋", que some na primeira mensagem.
 - `_build_input()`: campo arredondado e botão redondo ➤; os dois chamam `_submit`.
 - `_avatar_pixmap(size)`: a imagem do Bob dentro de um círculo branco.
 - `_submit()`: ignora texto vazio, limpa o campo e emite `submitted`.
-- `paintEvent()`: sombra deslocada, painel branco, cabeçalho azul (o mesmo contorno, cortado com `setClipRect` na altura do cabeçalho) e a borda escura por cima de tudo.
+- `paintEvent()`: chama `paint_panel` do [style.py](src/desktop/ui/style.py).
 
 **Classe `_MessageBubble`**: uma mensagem (texto e horário `HH:MM`). Cada lado tem as próprias cores e um canto menos arredondado do lado de quem fala, lembrando a pontinha do balão do WhatsApp. `setMaximumWidth` mais `setWordWrap` fazem o texto quebrar em várias linhas. `TextSelectableByMouse` permite copiar a resposta.
+
+#### [ui/settings_window.py](src/desktop/ui/settings_window.py): classe `SettingsWindow`
+
+A janela de configurações: cabeçalho azul (título, "tudo salvo"/"alterações não aplicadas", X), os campos numa área rolável e, embaixo, "Restaurar padrão" e "Aplicar". Mostra e valida o que foi digitado; quem grava e aplica é a `Interface`.
+
+Sinais: `applied(dict)` (valores validados), `restore_requested` (confirmou restaurar), `close_requested` (pode fechar), `drag_moved(QPoint)` e `drag_finished`.
+
+- `SECTIONS` / `_Field`: a lista declarativa dos campos, agrupada em Personagem, Voz, Agente e Ferramentas. Cada `_Field` tem a chave do `settings.json`, o rótulo, a explicação e o tipo (`FieldKind`). Para pôr uma opção nova na janela, basta acrescentar um `_Field`.
+- `_build_editor(field)`: escolhe o editor pelo tipo: número com botões "−" e "+" (`int`, `rate`, `pitch`), lista com opção de digitar outra (`choice`), caixinha (`bool`), texto, texto + "Escolher..." para caminhos (`file`, `folder`, `new_file`) e texto de várias linhas para os apelidos (`dict`).
+- `_read(field)` / `_write(field, value)`: convertem entre o campo e o formato do `settings.json`: `20` ↔ `"+20%"`, `15` ↔ `"+15Hz"`, `"Bob, Ei Bob"` ↔ `["Bob", "Ei Bob"]` e as linhas `apelido = nome` ↔ dicionário.
+- `load()`: preenche os campos com o que está salvo e guarda esse estado em `_saved`. `is_dirty()` compara os campos com `_saved`, já no mesmo formato.
+- `sync_value(key, value)`: atualiza um campo que mudou por fora sem marcá-lo como alterado.
+- `_apply()`: `_problems()` confere nome, modelo e endereço obrigatórios e se os arquivos e pastas existem (resolvidos a partir do `BASE_DIR`, como o `Config` faz). Com problema, avisa e não aplica; senão emite `applied`.
+- `_on_close_clicked()`: sem mudanças, fecha. Com mudanças, pergunta: **Salvar** (aplica e fecha, ou fica aberta se houver erro), **Descartar** (recarrega o salvo e fecha) ou **Cancelar**.
+- `_on_restore_clicked()`: pede confirmação e emite `restore_requested`.
+- `_browse(field, line)`: abre o seletor do Windows; caminhos de dentro do projeto viram relativos (`_relative`), para o projeto poder mudar de pasta.
+- `_message(...)`: abre um `ConfirmDialog` e devolve o índice do botão clicado.
+
+#### [ui/confirm_dialog.py](src/desktop/ui/confirm_dialog.py): classe `ConfirmDialog`
+
+A janela de pergunta das configurações (salvar ao fechar, restaurar padrão, campo inválido), no mesmo visual das outras: painel branco, cabeçalho azul com o título e o X, texto e botões arredondados.
+
+- `__init__(parent, title, text, buttons)`: cada botão é `(texto, estilo)`, com estilo `primary` (azul), `secondary` (contorno) ou `danger` (vermelho, para "Descartar"). O primeiro é a resposta principal: fica na ponta direita e é escolhido com Enter.
+- É filha da janela de configurações e modal: fica na frente dela e a bloqueia até a resposta.
+- `exec()`: centraliza na janela de trás e espera. Depois, `choice` tem o índice do botão clicado, ou `-1` se fechou no X ou com Esc (tratado como cancelar).
+- Dá para arrastar pelo cabeçalho.
+
+#### [ui/style.py](src/desktop/ui/style.py)
+
+O visual compartilhado pelo chat e pelas configurações: cores (`INK`, `BLUE`...), `font()`, `header_button()` (botões redondos do cabeçalho; a engrenagem usa o ícone `assets/ui/gear.svg`, porque o caractere ⚙ vira emoji colorido) e `paint_panel()`, que desenha sombra deslocada, painel branco, cabeçalho azul (o mesmo contorno, cortado com `setClipRect`) e a borda escura por cima.
 
 #### [ui/character_state.py](src/desktop/ui/character_state.py)
 
@@ -476,6 +521,7 @@ Enums simples: `Speaker` (BOB, USER) diz de quem é a mensagem no chat (cor e la
 
 - `assets/assistant.png`: imagem estática de reserva.
 - `assets/character/idle.webp`, `talking.webp`, `listening.webp`: uma animação por `CharacterState`.
+- `assets/ui/gear.svg`, `chevron-down.svg`, `check.svg`: ícones das janelas (engrenagem, setinha das listas e "check" das caixinhas).
 - `assets/character/lipsync.webp`: **não** é tocado em sequência. É um "atlas" de 16 quadros que o `Character` escolhe pelo volume da voz.
 
 ---

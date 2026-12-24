@@ -30,7 +30,8 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
   - o microfone também capta a voz do próprio Bob, então frases parecidas com o que ele está falando são descartadas como eco. Começar com uma palavra de ativação ("Bob", "Ei Bob", "Ok Bob"...) garante que a frase nunca seja confundida com eco.
 - **Chat:** clicar no Bob abre uma janela de conversa estilo WhatsApp no canto inferior esquerdo, onde você digita e vê o histórico da sessão; clicar de novo ou no X fecha.
 - **Balões e animações:** cada resposta aparece num balão de fala cartoon que se ajusta ao texto, sobe ou desce conforme o espaço na tela e some sozinho. Até 4 balões se empilham. Parado, ele respira e pisca; pensando, olha para os lados com a antena acesa; ao ser clicado, balança.
-- **Lembra onde ficou:** o personagem e o chat podem ser arrastados, e a posição de cada um é salva. Se a tela mudar (outro monitor, outra resolução), eles são puxados de volta para dentro.
+- **Configurações sem editar arquivo:** a engrenagem do chat (ou **Configurações** no menu do botão direito) abre uma janela com todas as opções do `settings.json` em campos. **Aplicar** salva e já passa a valer, sem reiniciar: tamanho do personagem, voz, idioma, modelo, memória... **Restaurar padrão** volta tudo ao original. Fechar com mudanças não aplicadas pergunta se você quer salvar.
+- **Lembra onde ficou:** o personagem, o chat e as configurações podem ser arrastados, e a posição de cada um é salva. Se a tela mudar (outro monitor, outra resolução), eles são puxados de volta para dentro.
 - **Também pelo terminal:** o mesmo agente, com as mesmas ferramentas e a mesma memória, roda num chat de linha de comando.
 
 <p align="center">
@@ -56,6 +57,12 @@ Todas as telas estão em [Telas](#telas).
 | Conversa nova | Bob pensando na resposta |
 |:---:|:---:|
 | <img src="docs/telas/chat-vazio.png" alt="Chat vazio com a dica Diga oi para o Bob" width="300" /> | <img src="docs/telas/chat-conversa.png" alt="Chat com mensagens e o status digitando" width="300" /> |
+
+### Configurações
+
+| Tudo salvo | Com mudanças não aplicadas |
+|:---:|:---:|
+| <img src="docs/telas/configuracoes.png" alt="Janela de configurações sem mudanças pendentes" width="300" /> | <img src="docs/telas/configuracoes-alteradas.png" alt="Janela de configurações com o botão Aplicar habilitado" width="300" /> |
 
 ## Tecnologias
 
@@ -140,7 +147,9 @@ Digite `sair`, `exit` ou `quit` (ou Ctrl+C) para encerrar. A memória é a mesma
 | Clique no Bob | Abre ou fecha o chat. Se ele estiver falando, só interrompe |
 | Arrastar o Bob | Move o personagem e os balões juntos |
 | Arrastar o cabeçalho do chat | Move o chat |
-| Botão direito no Bob | Menu com **Ouvir**, **Falar respostas**, **Voltar para o canto** (devolve personagem e chat aos cantos padrão) e **Sair** |
+| Engrenagem do chat | Abre as configurações |
+| Arrastar o cabeçalho das configurações | Move as configurações |
+| Botão direito no Bob | Menu com **Ouvir**, **Falar respostas**, **Configurações**, **Voltar para o canto** (devolve personagem e chat aos cantos e as configurações ao centro) e **Sair** |
 
 **Voz** (com **Ouvir** ligado):
 - É só falar, sem palavra de ativação. Cada frase termina depois de 0,8 s de silêncio, e o tempo máximo de uma frase é 15 s.
@@ -162,7 +171,14 @@ O `.env` não vai para o Git.
 
 ### `settings.json`
 
-As preferências ficam em `settings.json`, na raiz do projeto. Ele é criado na primeira vez que algo é salvo (ao arrastar o Bob ou mudar uma opção do menu) e não vai para o Git. Todas as chaves são opcionais; o que faltar usa o padrão abaixo. Feche e abra o Bob depois de editar o arquivo à mão.
+As preferências ficam em `settings.json`, na raiz do projeto. Ele é criado na primeira vez que algo é salvo (ao arrastar o Bob ou mudar uma opção) e não vai para o Git. Todas as chaves são opcionais; o que faltar usa o padrão abaixo.
+
+O jeito mais fácil de mudar é pela janela de **Configurações** (engrenagem do chat ou menu do botão direito):
+- **Aplicar** fica habilitado quando há mudanças. Ele confere os campos (nome, modelo e endereço da API não podem ficar vazios, e os arquivos e pastas precisam existir), grava o `settings.json` e já passa a valer, sem reiniciar. A fala em andamento é interrompida, porque a voz é recriada.
+- **Restaurar padrão** pede confirmação e volta tudo aos valores abaixo. As posições das janelas são mantidas.
+- Fechar no X com mudanças não aplicadas pergunta se você quer **Salvar**, **Descartar** ou **Cancelar**.
+
+Se editar o arquivo à mão, feche e abra o Bob depois.
 
 | Chave | Padrão | Descrição |
 |---|---|---|
@@ -174,7 +190,7 @@ As preferências ficam em `settings.json`, na raiz do projeto. Ele é criado na 
 | `margin` | `20` | Distância da borda da tela, em pixels |
 | `dialog_duration` | `3000` | Quanto tempo cada balão fica na tela, em milissegundos |
 | `max_dialogs` | `4` | Máximo de balões empilhados; acima disso, o mais antigo sai |
-| `position` / `chat_position` | — | Últimas posições do personagem e do chat, salvas automaticamente |
+| `position` / `chat_position` / `settings_position` | — | Últimas posições do personagem, do chat e das configurações, salvas automaticamente |
 | **Agente** | | |
 | `model` | `"openai/gpt-oss-20b"` | Modelo do Groq |
 | `groq_base_url` | `"https://api.groq.com/openai/v1"` | Endereço da API |
