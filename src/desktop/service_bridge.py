@@ -16,6 +16,7 @@ class ServiceBridge(QObject, AssistantListener):
     notice: Signal = Signal(str)
     mouth: Signal = Signal(float)
     listening_changed: Signal = Signal(bool)
+    sleeping_changed: Signal = Signal(bool)
 
     def on_user_message(self, text: str) -> None:
         """Repassa a mensagem do usuário para a interface."""
@@ -40,3 +41,7 @@ class ServiceBridge(QObject, AssistantListener):
     def on_listening_changed(self, enabled: bool) -> None:
         """Repassa a mudança da escuta para a interface."""
         self.listening_changed.emit(enabled)
+
+    def on_sleeping_changed(self, sleeping: bool) -> None:
+        """Repassa que o assistente dormiu ou acordou."""
+        self.sleeping_changed.emit(sleeping)

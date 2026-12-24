@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "margin": 20,
     "dialog_duration": 3000,
     "max_dialogs": 4,
+    "sleep_after": 40,                                # segundos sem interação até ele dormir (0 = nunca)
     "model": "openai/gpt-oss-20b",                    # modelo do agente
     "groq_base_url": "https://api.groq.com/openai/v1",  # URL base da API do Groq (compatível com OpenAI)
     "instruction_file": "src/agent/instructions.md",  # instrução do agente

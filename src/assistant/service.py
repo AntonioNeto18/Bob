@@ -39,6 +39,9 @@ class AssistantListener:
     def on_listening_changed(self, enabled: bool) -> None:
         """Avisa que a escuta foi ligada ou desligada."""
 
+    def on_sleeping_changed(self, sleeping: bool) -> None:
+        """Avisa que o assistente dormiu (sem interação por um tempo) ou acordou."""
+
 
 class AssistantService:
     """O "cérebro" do Bob: conversa com o agente, voz e interrupções. Sem Qt.
@@ -66,6 +69,8 @@ class AssistantService:
         self._spoken_text: str = ""                       # o que está falando (ou falou), para filtrar o eco
         self._spoken_until: float = 0.0                   # até quando (time.monotonic) o eco ainda pode chegar
         self._closed: bool = False
+        self._sleeping: bool = False
+        self._sleep_timer: asyncio.TimerHandle | None = None  # contagem para dormir, recomeçada a cada interação
 
         self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
         self._thread: threading.Thread = threading.Thread(
@@ -79,6 +84,7 @@ class AssistantService:
     def start(self) -> None:
         """Sobe a thread do serviço e religa a escuta se ela estava ligada."""
         self._thread.start()
+        self._call(self._touch)  # começa a contar o tempo para dormir
         if self.listening_enabled:  # continua de onde parou na última vez
             self._call(self._start_listening)
 
@@ -91,6 +97,15 @@ class AssistantService:
     def speaking_enabled(self) -> bool:
         """Diz se a opção "Falar respostas" está ligada."""
         return bool(self._config.get("speak_enabled"))
+
+    @property
+    def sleeping(self) -> bool:
+        """Diz se o assistente está dormindo."""
+        return self._sleeping
+
+    def notify_activity(self) -> None:
+        """Avisa que o usuário mexeu no assistente (clique, arraste, digitação): acorda e recomeça a contagem."""
+        self._call(self._touch)
 
     def send(self, text: str) -> None:
         """Envia uma mensagem digitada pelo usuário."""
@@ -146,6 +161,7 @@ class AssistantService:
         if state != self._state:
             self._state = state
             self._listener.on_state_changed(state)
+            self._touch()  # pensando ou falando ele não dorme; ao terminar, a contagem recomeça
 
     # Conversa
 
@@ -272,6 +288,30 @@ class AssistantService:
         else:
             self._stt.stop()
         self._listener.on_listening_changed(self.listening_enabled)
+        self._touch()  # o tempo para dormir pode ter mudado
+
+    # Sono
+
+    def _touch(self) -> None:
+        """Registra uma interação: acorda, se estiver dormindo, e recomeça a contagem para dormir."""
+        if self._sleeping:
+            self._sleeping = False
+            self._listener.on_sleeping_changed(False)
+        if self._sleep_timer is not None:
+            self._sleep_timer.cancel()
+            self._sleep_timer = None
+        seconds: float = float(self._config.get("sleep_after", 40) or 0)
+        if seconds > 0:  # 0 = nunca dorme
+            self._sleep_timer = self._loop.call_later(seconds, self._fall_asleep)
+
+    def _fall_asleep(self) -> None:
+        """Dorme se ainda estiver parado; se estiver ocupado (pensando ou falando), conta de novo."""
+        self._sleep_timer = None
+        if self._state != AssistantState.IDLE or self._speaking or self._speech_pending is not None:
+            self._touch()
+            return
+        self._sleeping = True
+        self._listener.on_sleeping_changed(True)
 
     # Escuta
 
