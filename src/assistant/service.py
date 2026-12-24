@@ -71,12 +71,8 @@ class AssistantService:
         self._thread: threading.Thread = threading.Thread(
             target=self._loop.run_forever, name="assistant", daemon=True)
         self._speech: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech")
-        self._stt: SpeechToText = SpeechToText(language=config.get("speech_language", "pt-BR"))
-        self._tts: TextToSpeech = TextToSpeech(
-            voice=config.get("tts_voice", "pt-BR-AntonioNeural"),
-            rate=config.get("tts_rate", "+20%"),
-            pitch=config.get("tts_pitch", "+15Hz"),
-        )
+        self._stt: SpeechToText = self._make_stt()
+        self._tts: TextToSpeech = self._make_tts()
 
     # --- API pública (pode ser chamada de qualquer thread) -----------------
 
@@ -114,6 +110,10 @@ class AssistantService:
     def set_speaking(self, enabled: bool) -> None:
         """Liga ou desliga a fala das respostas."""
         self._call(self._set_speaking, enabled)
+
+    def reload_settings(self) -> None:
+        """Passa a usar as configurações salvas agora (voz, microfone, modelo e memória)."""
+        self._call(self._reload_settings)
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """Para tudo, esperando uma resposta em andamento por até `timeout` segundos."""
@@ -251,7 +251,33 @@ class AssistantService:
         if not enabled:
             self._stop_speech()  # para no meio da frase
 
+    def _make_tts(self) -> TextToSpeech:
+        """Cria a voz com o que está na configuração."""
+        return TextToSpeech(
+            voice=self._config.get("tts_voice", "pt-BR-AntonioNeural"),
+            rate=self._config.get("tts_rate", "+20%"),
+            pitch=self._config.get("tts_pitch", "+15Hz"),
+        )
+
+    def _reload_settings(self) -> None:
+        """Recria a voz, o microfone e o agente que foram montados com as configurações antigas."""
+        self._stop_speech()  # a fala atual era da voz antiga
+        self._tts = self._make_tts()
+        self._bob = None  # recriado na próxima pergunta, com o modelo, a instrução e a memória novos
+        if self._stt.language != self._config.get("speech_language", "pt-BR"):
+            self._stt.stop()
+            self._stt = self._make_stt()
+        if self.listening_enabled:
+            self._start_listening()  # não faz nada se já estiver ouvindo
+        else:
+            self._stt.stop()
+        self._listener.on_listening_changed(self.listening_enabled)
+
     # Escuta
+
+    def _make_stt(self) -> SpeechToText:
+        """Cria a escuta com o idioma da configuração."""
+        return SpeechToText(language=self._config.get("speech_language", "pt-BR"))
 
     def _set_listening(self, enabled: bool) -> None:
         """Salva a opção de ouvir e liga ou desliga o microfone."""
