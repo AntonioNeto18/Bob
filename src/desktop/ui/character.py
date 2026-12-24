@@ -97,6 +97,17 @@ class Character(QLabel):
             return
         self._movie.start()
 
+    def reload(self) -> None:
+        """Relê o tamanho, as animações e a imagem do config (depois de mudar as configurações)."""
+        size: int = self.config.get("size", 200)
+        self.setFixedSize(size, size)
+        self._lipsync_frames = None  # os quadros guardados estavam no tamanho e na pasta antigos
+        if self._lip_syncing:
+            self._load_lipsync_frames()
+        state: CharacterState = self.state or CharacterState.IDLE
+        self.state = None  # força set_state a recarregar mesmo sendo o mesmo estado
+        self.set_state(state)
+
     def _animation_path(self, state: CharacterState) -> Path | None:
         """Acha <pasta>/<estado>.webp, senão idle.webp, senão None (imagem estática)."""
         folder: Path | None = self.config.path("character_folder")
