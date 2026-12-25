@@ -489,11 +489,16 @@ Sinais: `submitted(str)` (Enter ou ➤), `typing` (cada tecla no campo, para o B
 
 #### [ui/settings_window.py](src/desktop/ui/settings_window.py): classe `SettingsWindow`
 
-A janela de configurações: cabeçalho azul (título, "tudo salvo"/"alterações não aplicadas", X), os campos numa área rolável e, embaixo, "Restaurar padrão" e "Aplicar". Mostra e valida o que foi digitado; quem grava e aplica é a `Interface`.
+A janela de configurações: cabeçalho azul (título, "tudo salvo"/"alterações não aplicadas", X), uma fileira de abas (uma por seção), a página da aba com os campos em duas colunas e, embaixo, "Restaurar padrão" e "Aplicar". Mostra e valida o que foi digitado; quem grava e aplica é a `Interface`.
 
 Sinais: `applied(dict)` (valores validados), `restore_requested` (confirmou restaurar), `close_requested` (pode fechar), `drag_moved(QPoint)` e `drag_finished`.
 
-- `SECTIONS` / `_Field`: a lista declarativa dos campos, agrupada em Personagem, Voz, Agente e Ferramentas. Cada `_Field` tem a chave do `settings.json`, o rótulo, a explicação e o tipo (`FieldKind`). Para pôr uma opção nova na janela, basta acrescentar um `_Field`.
+- `SECTIONS` / `_Field`: a lista declarativa dos campos, agrupada em Personagem, Voz, Agente e Ferramentas. Cada `_Field` tem a chave do `settings.json`, o rótulo, a explicação e o tipo (`FieldKind`). Para pôr uma opção nova na janela, basta acrescentar um `_Field`; para uma aba nova, uma seção.
+- `_fit_to_screen()`: o tamanho é `WIDTH` × `HEIGHT` (1100 × 700), mas encolhe para caber em telas menores (deixando `SCREEN_MARGIN`). Um notebook com zoom de 150% tem só ~680 px de altura útil. `paintEvent` desenha o painel com esse tamanho.
+- `_build_tab_bar()`: as abas são `QPushButton`s marcáveis num `QButtonGroup` (só uma marcada), com o estilo `TAB_BUTTON` ("pílulas"; a escolhida fica azul). Clicar troca a página do `QStackedWidget`.
+- `_build_pages()` / `_build_page(fields)`: uma página rolável por seção. Os campos vão num `QGridLayout` de `COLUMNS` (2) colunas da mesma largura, alinhados no topo. Os campos das abas escondidas continuam em `_editors`, então ler, gravar e validar funciona igual em todas.
+- `current_tab` / `show_tab(title)`: a aba aberta e abrir uma pelo nome.
+- `_update_status()`: além do cabeçalho e do Aplicar, põe "•" no nome da aba que tem campo diferente do salvo.
 - `_build_editor(field)`: escolhe o editor pelo tipo: número com botões "−" e "+" (`int`, `rate`, `pitch`), lista com opção de digitar outra (`choice`), caixinha (`bool`), texto, texto + "Escolher..." para caminhos (`file`, `folder`, `new_file`) e texto de várias linhas para os apelidos (`dict`).
 - `_read(field)` / `_write(field, value)`: convertem entre o campo e o formato do `settings.json`: `20` ↔ `"+20%"`, `15` ↔ `"+15Hz"`, `"Bob, Ei Bob"` ↔ `["Bob", "Ei Bob"]` e as linhas `apelido = nome` ↔ dicionário.
 - `load()`: preenche os campos com o que está salvo e guarda esse estado em `_saved`. `is_dirty()` compara os campos com `_saved`, já no mesmo formato.

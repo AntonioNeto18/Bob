@@ -30,7 +30,7 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
   - o microfone também capta a voz do próprio Bob, então frases parecidas com o que ele está falando são descartadas como eco. Começar com uma palavra de ativação ("Bob", "Ei Bob", "Ok Bob"...) garante que a frase nunca seja confundida com eco.
 - **Chat:** clicar no Bob abre uma janela de conversa estilo WhatsApp no canto inferior esquerdo, onde você digita e vê o histórico da sessão; clicar de novo ou no X fecha.
 - **Balões e animações:** cada resposta aparece num balão de fala cartoon que se ajusta ao texto, sobe ou desce conforme o espaço na tela e some sozinho. Até 4 balões se empilham. Parado, ele respira e pisca; pensando, olha para os lados com a antena acesa; ao ser clicado, balança. Depois de 40 s sem nenhuma interação ele dorme, com os olhos fechados e uns "Z" flutuando, e acorda assim que você clica, digita, fala ou mexe nele (o tempo muda nas configurações).
-- **Configurações sem editar arquivo:** a engrenagem do chat (ou **Configurações** no menu do botão direito) abre uma janela com todas as opções do `settings.json` em campos. **Aplicar** salva, fecha a janela e já passa a valer, sem reiniciar: tamanho do personagem, voz, idioma, modelo, memória... **Restaurar padrão** volta tudo ao original. Fechar com mudanças não aplicadas pergunta se você quer salvar.
+- **Configurações sem editar arquivo:** a engrenagem do chat (ou **Configurações** no menu do botão direito) abre uma janela (1100 × 700, ou menor se a tela não comportar) com todas as opções do `settings.json` em campos, separadas nas abas **Personagem**, **Voz**, **Agente** e **Ferramentas**. A aba em que você mexeu e ainda não aplicou ganha uma bolinha (•). **Aplicar** salva, fecha a janela e já passa a valer, sem reiniciar: tamanho do personagem, voz, idioma, modelo, memória... **Restaurar padrão** volta tudo ao original. Fechar com mudanças não aplicadas pergunta se você quer salvar.
 - **Lembra onde ficou:** o personagem, o chat e as configurações podem ser arrastados, e a posição de cada um é salva. Se a tela mudar (outro monitor, outra resolução), eles são puxados de volta para dentro.
 - **Também pelo terminal:** o mesmo agente, com as mesmas ferramentas e a mesma memória, roda num chat de linha de comando.
 
@@ -60,9 +60,13 @@ Todas as telas estão em [Telas](#telas).
 
 ### Configurações
 
-| Tudo salvo | Com mudanças não aplicadas |
-|:---:|:---:|
-| <img src="docs/telas/configuracoes.png" alt="Janela de configurações sem mudanças pendentes" width="300" /> | <img src="docs/telas/configuracoes-alteradas.png" alt="Janela de configurações com o botão Aplicar habilitado" width="300" /> |
+**Tudo salvo** (aba Personagem):
+
+<img src="docs/telas/configuracoes.png" alt="Janela de configurações na aba Personagem, sem mudanças pendentes" width="700" />
+
+**Com mudanças não aplicadas** (a aba Voz ganha uma bolinha e o Aplicar fica habilitado):
+
+<img src="docs/telas/configuracoes-alteradas.png" alt="Janela de configurações na aba Voz, com uma mudança pendente e o botão Aplicar habilitado" width="700" />
 
 ## Tecnologias
 
