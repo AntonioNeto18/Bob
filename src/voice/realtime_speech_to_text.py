@@ -53,6 +53,7 @@ class RealtimeSpeechToText:
         self.device: str = ""  # "cuda" ou "cpu", definido ao carregar os modelos
         self._recorder: Any = None
         self._active: bool = False
+        self._generation: int = 0  # muda a cada stop(): um start() que ainda carregava desiste
 
     @property
     def is_listening(self) -> bool:
@@ -66,21 +67,31 @@ class RealtimeSpeechToText:
         # como exceção; os avisos depois disso chegam na thread de escuta.
         if self._active:
             return
+        generation: int = self._generation
         final_model: Any
         partial_model: Any
         final_model, partial_model = self._load_models()
-        self._recorder = self._create_recorder(final_model, partial_model, on_partial)
+        if generation != self._generation:
+            return  # stop() enquanto carregava: nem liga o microfone
+        recorder: Any = self._create_recorder(final_model, partial_model, on_partial)
+        if generation != self._generation:
+            self._close(recorder)
+            return
+        self._recorder = recorder
         self._active = True
         threading.Thread(target=self._listen, args=(self._recorder, on_text, on_error),
                          name="listen", daemon=True).start()
 
     def stop(self) -> None:
         """Para a escuta; o encerramento do RealtimeSTT termina noutra thread, sem travar quem chamou."""
+        self._generation += 1
         self._active = False
         recorder: Any = self._recorder
         self._recorder = None
         if recorder is not None:
-            threading.Thread(target=self._close, args=(recorder,), name="listen-stop", daemon=True).start()
+            # Não é daemon de propósito: ao sair do app, o Python espera o RealtimeSTT fechar o processo
+            # que lê o microfone (senão ele ficaria aberto e o app não terminaria)
+            threading.Thread(target=self._close, args=(recorder,), name="listen-stop").start()
 
     def feed_audio(self, pcm: bytes, sample_rate: int = 16000) -> None:
         """Entrega áudio PCM 16 bits mono no lugar do microfone (com use_microphone=False)."""
