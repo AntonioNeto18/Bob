@@ -25,6 +25,8 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
   - clima de agora e previsão de até 6 dias de qualquer cidade, pelo [Open-Meteo](https://open-meteo.com). Sem cidade, usa a do config ou descobre onde o PC está pelo IP.
 - **Voz:**
   - ouve pelo microfone o tempo todo, sem palavra de ativação, e fala as respostas com uma voz neural da Microsoft (edge-tts);
+  - a escuta usa o Whisper no próprio PC, pelo [RealtimeSTT](https://github.com/KoljaB/RealtimeSTT): o áudio não sai do computador e, enquanto você fala, o chat já vai mostrando o que ele entendeu. Com placa NVIDIA, a frase fica pronta em ~0,3 s; sem ela, roda na CPU (~3 s). O reconhecedor do Google continua como opção e é usado sozinho se o Whisper não carregar;
+  - dá para escolher o microfone nas configurações;
   - a boca acompanha o volume da voz quadro a quadro;
   - dá para interromper clicando nele, falando por cima ou dizendo "para", "chega" ou "Bob, para";
   - o microfone também capta a voz do próprio Bob, então frases parecidas com o que ele está falando são descartadas como eco. Começar com uma palavra de ativação ("Bob", "Ei Bob", "Ok Bob"...) garante que a frase nunca seja confundida com eco.
@@ -74,7 +76,7 @@ Todas as telas estão em [Telas](#telas).
 |---|---|
 | **Interface** ([`src/desktop/`](src/desktop)) | PySide6 (Qt 6), animações em WebP |
 | **Agente** ([`src/agent/`](src/agent)) | OpenAI Agents SDK, Groq (API compatível com a da OpenAI), memória em SQLite |
-| **Voz** ([`src/voice/`](src/voice)) | edge-tts (fala), SpeechRecognition com o reconhecedor do Google (escuta), PyAudio e miniaudio (áudio) |
+| **Voz** ([`src/voice/`](src/voice)) | edge-tts (fala), RealtimeSTT + faster-whisper (escuta no PC, com CUDA 12 pelos pacotes `nvidia-cublas-cu12` e `nvidia-cudnn-cu12`), SpeechRecognition com o reconhecedor do Google (escuta alternativa), PyAudio e miniaudio (áudio) |
 | **Ferramentas** ([`src/agent/tools/`](src/agent/tools)) | psutil (bateria, disco, processos), pycaw (volume), PowerShell `Get-StartApps` (aplicativos), aiohttp + Open-Meteo (clima) |
 | **Linguagem** | Python 3.13 |
 
@@ -100,12 +102,13 @@ A interface só exibe. Todas as decisões (conversar com o agente, falar, ouvir,
 | Windows | 10 ou 11 | Volume, abrir e fechar aplicativos e a lista do Menu Iniciar usam APIs do Windows. Foi testado no Windows 11 |
 | [Python](https://www.python.org) | **3.13+** | Rodar o Bob. O `requirements.txt` inclui `audioop-lts`, que só existe a partir do 3.13 |
 | Microfone e caixa de som | — | Só para conversar por voz. Sem eles, o chat por texto funciona normalmente |
+| Placa NVIDIA | ~1 GB livre de memória de vídeo | Opcional. Deixa a escuta com o Whisper ~10 vezes mais rápida. Sem ela, o Whisper roda na CPU. Não precisa instalar o CUDA: as bibliotecas vêm pelo `pip` |
 
 | Serviço | Variável | Sem ela |
 |---|---|---|
 | [Groq](https://console.groq.com/keys) (tem plano gratuito) | `GROQ_API_KEY` | O Bob abre, mas toda pergunta recebe "Ops, não consegui pensar agora 😵". O chat pelo terminal nem inicia |
 
-O Bob precisa de internet para responder (Groq), para falar (edge-tts), para ouvir (reconhecedor do Google) e para o clima (Open-Meteo).
+O Bob precisa de internet para responder (Groq), para falar (edge-tts) e para o clima (Open-Meteo). Para ouvir, só se você escolher o reconhecedor do Google: com o Whisper, a escuta funciona sem internet depois que o modelo foi baixado.
 
 ## Como rodar
 
@@ -115,7 +118,7 @@ cd Pingo
 
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements.txt     # ~3 GB: inclui o PyTorch e as bibliotecas do CUDA para o Whisper
 
 copy .env.example .env     # depois abra o .env e coloque a sua GROQ_API_KEY
 python main.py
@@ -126,6 +129,8 @@ python main.py
 O Bob aparece no canto inferior direito da tela. Clique nele para abrir o chat e mande um "oi". Para fechar o programa, clique nele com o botão direito e escolha **Sair**.
 
 A voz começa **desligada**. Para ele ouvir e falar, ligue **Ouvir** e **Falar respostas** no menu do botão direito; a escolha fica salva.
+
+> **Na primeira vez que ligar o Ouvir**, o Whisper baixa os modelos `small` e `tiny` (~540 MB juntos) para `%USERPROFILE%\.cache\huggingface`. Depois disso, ligar a escuta leva ~10 s, porque os modelos são carregados e aquecidos numa thread à parte; o Bob continua respondendo no chat enquanto isso.
 
 ### Chat pelo terminal
 
@@ -156,7 +161,9 @@ Digite `sair`, `exit` ou `quit` (ou Ctrl+C) para encerrar. A memória é a mesma
 | Botão direito no Bob | Menu com **Ouvir**, **Falar respostas**, **Configurações**, **Voltar para o canto** (devolve personagem e chat aos cantos e as configurações ao centro) e **Sair** |
 
 **Voz** (com **Ouvir** ligado):
-- É só falar, sem palavra de ativação. Cada frase termina depois de 0,8 s de silêncio, e o tempo máximo de uma frase é 15 s.
+- É só falar, sem palavra de ativação. Cada frase termina depois de 0,8 s de silêncio (com o Google, o tempo máximo de uma frase é 15 s).
+- Enquanto você fala, o chat mostra uma bolha tracejada com o que ele está entendendo, que vai se corrigindo e dá lugar à mensagem quando a frase termina. Durante a fala do Bob ela não aparece (seria o eco dele), a menos que você comece com uma palavra de ativação. Desligue em `stt_partial`.
+- Se o Whisper não carregar (falta de memória, modelo que não baixou), ele avisa no balão e passa a ouvir pelo Google até você reabrir o app ou mudar a escuta nas configurações.
 - Para interromper a resposta, fale por cima ou diga "para", "chega", "silêncio" ou "Bob, para". Os comandos de parar só calam o Bob; uma frase nova vira uma pergunta nova.
 - Se ele estiver falando alto e não te ouvir, comece com "Bob", "Ei Bob", "Oi Bob", "Ok Bob", "Olá Bob", "Fala Bob" ou "E aí Bob". Enquanto ele fala, só "Bob" faz ele parar e esperar o seu pedido.
 - Durante a fala e até 3 s depois dela, frases muito parecidas com o que ele disse são tratadas como eco e ignoradas. Com fones de ouvido isso não é necessário: desligue `echo_filter`.
@@ -208,6 +215,10 @@ Se editar o arquivo à mão, feche e abra o Bob depois.
 | `listen_enabled` | `false` | Ouvir pelo microfone (menu **Ouvir**) |
 | `speak_enabled` | `false` | Falar as respostas (menu **Falar respostas**) |
 | `speech_language` | `"pt-BR"` | Idioma do reconhecimento de voz |
+| `stt_engine` | `"realtime"` | Motor da escuta: `"realtime"` (Whisper no PC) ou `"google"` (manda o áudio de cada frase para o Google) |
+| `stt_model` | `"small"` | Modelo do Whisper: `tiny`, `base`, `small`, `medium` ou `large-v3-turbo`. Maior entende melhor, mas pesa mais e baixa mais na primeira vez |
+| `microphone` | `""` | Nome do microfone, como aparece nas configurações. Vazio usa o padrão do Windows. Se ele for desconectado, usa o padrão |
+| `stt_partial` | `true` | Mostrar no chat o que você está falando antes de terminar a frase (só com o Whisper) |
 | `tts_voice` | `"pt-BR-AntonioNeural"` | Voz do Bob. A lista sai de `edge-tts --list-voices` |
 | `tts_rate` | `"+20%"` | Velocidade da fala: `"+20%"` mais rápida, `"-10%"` mais lenta |
 | `tts_pitch` | `"+15Hz"` | Tom da voz: `"+10Hz"` mais agudo, `"-10Hz"` mais grave |

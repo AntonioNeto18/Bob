@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
@@ -14,9 +15,16 @@ from src.desktop.ui.confirm_dialog import ButtonStyle, ConfirmDialog
 from src.desktop.ui.drag_detector import DragDetector
 from src.desktop.ui.style import (BLUE, BLUE_HOVER, BORDER, FIELD_BG, FIELD_BORDER, INK, MUTED, SHADOW_OFFSET,
                                   SOFT_BLUE, font, header_button, paint_panel)
+from src.voice.microphones import list_microphones
 
-FieldKind: TypeAlias = Literal["text", "int", "bool", "choice", "file", "folder", "new_file",
+FieldKind: TypeAlias = Literal["text", "int", "bool", "choice", "select", "file", "folder", "new_file",
                                "rate", "pitch", "list", "dict"]
+Option: TypeAlias = tuple[str, str]  # (valor no settings.json, texto mostrado)
+
+
+def _microphone_options() -> list[Option]:
+    """Os microfones do Windows, lidos de novo a cada vez que a janela abre."""
+    return [("", "Padrão do Windows")] + [(name, name) for name in list_microphones()]
 
 
 @dataclass(frozen=True)
@@ -33,6 +41,8 @@ class _Field:
     suffix: str = ""
     choices: tuple[str, ...] = ()
     placeholder: str = ""
+    options: tuple[Option, ...] = ()                       # "select": lista fechada, com texto próprio
+    options_from: Callable[[], list[Option]] | None = None  # "select" com lista que muda (microfones)
 
 
 SECTIONS: list[tuple[str, list[_Field]]] = [
@@ -61,6 +71,15 @@ SECTIONS: list[tuple[str, list[_Field]]] = [
                "pitch", -50, 50, 5, " Hz"),
         _Field("speech_language", "Idioma da escuta", "Idioma em que você fala com ele.", "choice",
                choices=("pt-BR", "pt-PT", "en-US", "es-ES")),
+        _Field("stt_engine", "Motor da escuta",
+               "O Whisper roda no seu PC (rápido com placa NVIDIA); o Google manda o áudio pela internet.",
+               "select", options=(("realtime", "Whisper no PC (RealtimeSTT)"), ("google", "Google (pela internet)"))),
+        _Field("stt_model", "Modelo do Whisper",
+               "Maior entende melhor, mas pesa mais. Na primeira vez o modelo é baixado.", "choice",
+               choices=("tiny", "base", "small", "medium", "large-v3-turbo")),
+        _Field("microphone", "Microfone", "De onde ele te escuta.", "select", options_from=_microphone_options),
+        _Field("stt_partial", "Mostrar o que estou falando",
+               "No chat, enquanto você fala (só com o Whisper).", "bool"),
         _Field("echo_filter", "Filtrar o eco",
                "Ignora a própria voz dele captada pelo microfone. Desligue se usar fones.", "bool"),
         _Field("wake_words", "Palavras de ativação",
@@ -201,6 +220,8 @@ class SettingsWindow(QWidget):
     def load(self) -> None:
         """Preenche os campos com o que está salvo agora, descartando o que não foi aplicado."""
         for key, field in FIELDS.items():
+            if field.options_from is not None:
+                self._fill_options(field)  # ex.: um microfone plugado depois que o app abriu
             self._write(field, self.config.get(key))
         self._saved = self.values()
         self._update_status()
@@ -383,6 +404,13 @@ class SettingsWindow(QWidget):
                 button.clicked.connect(step)
                 stepper_layout.addWidget(button)
             return stepper
+        if field.kind == "select":
+            select: QComboBox = QComboBox()
+            select.setFont(font(13))
+            select.currentIndexChanged.connect(self._update_status)
+            self._editors[field.key] = select
+            self._fill_options(field)
+            return select
         if field.kind == "choice":
             combo: QComboBox = QComboBox()
             combo.setEditable(True)  # dá para digitar uma opção que não está na lista
@@ -450,6 +478,24 @@ class SettingsWindow(QWidget):
 
     # --- Leitura e escrita dos campos -------------------------------------
 
+    def _fill_options(self, field: _Field) -> None:
+        """Preenche a lista de um campo "select" com as opções fixas ou as lidas agora."""
+        options: list[Option] = list(field.options)
+        if field.options_from is not None:
+            try:
+                options = field.options_from()
+            except Exception as e:  # ex.: PyAudio sem nenhum dispositivo de áudio
+                print(f"[configurações] Não deu para listar as opções de {field.key}: {type(e).__name__}: {e}")
+                options = [("", "Padrão do Windows")]
+        combo: QWidget = self._editors[field.key]
+        if not isinstance(combo, QComboBox):
+            return
+        combo.blockSignals(True)  # trocar a lista não é uma mudança sua
+        combo.clear()
+        for value, label in options:
+            combo.addItem(label, value)
+        combo.blockSignals(False)
+
     def _read(self, field: _Field) -> Any:
         """Lê o valor de um campo, já no formato que vai para o settings.json."""
         editor: QWidget = self._editors[field.key]
@@ -461,6 +507,8 @@ class SettingsWindow(QWidget):
             if field.kind == "pitch":
                 return f"{editor.value():+d}Hz"  # e "+15Hz" / "-5Hz"
             return editor.value()
+        if isinstance(editor, QComboBox) and field.kind == "select":
+            return str(editor.currentData() or "")
         if isinstance(editor, QComboBox):
             return editor.currentText().strip()
         if isinstance(editor, QPlainTextEdit):
@@ -478,6 +526,12 @@ class SettingsWindow(QWidget):
             editor.setChecked(bool(value))
         elif isinstance(editor, QSpinBox):
             editor.setValue(_parse_number(value))
+        elif isinstance(editor, QComboBox) and field.kind == "select":
+            index: int = editor.findData(str(value or ""))
+            if index < 0:  # ex.: o microfone salvo foi desconectado; continua escolhido até você trocar
+                editor.addItem(f"{value} (não encontrado)", str(value))
+                index = editor.count() - 1
+            editor.setCurrentIndex(index)
         elif isinstance(editor, QComboBox):
             editor.setCurrentText(str(value or ""))
         elif isinstance(editor, QPlainTextEdit):

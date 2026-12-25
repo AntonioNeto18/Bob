@@ -87,8 +87,10 @@ Rodado com `python -m src.cli.main` (o `-m` faz o Python tratar a raiz do projet
 | principal (Qt) | `QApplication` | toda a interface: desenhar, mouse, balões |
 | `assistant` | `AssistantService` | o loop asyncio: **todas as decisões** e o agente (`await bob.chat`) |
 | `speech` | `AssistantService` (`ThreadPoolExecutor` de 1) | `TextToSpeech.speak`, que bloqueia enquanto toca |
-| escuta | `SpeechRecognition` (`listen_in_background`) | captura do microfone e envio ao Google |
-| `listen-start` | `AssistantService` | só a calibração do microfone (~0,5 s), depois some |
+| `listen` | `RealtimeSpeechToText` | o laço `recorder.text()`: espera cada frase e entrega o texto. O RealtimeSTT cria por dentro mais threads (VAD, texto parcial) e um **processo** que lê o microfone |
+| escuta (Google) | `SpeechRecognition` (`listen_in_background`) | só com `stt_engine = "google"`: captura do microfone e envio ao Google |
+| `listen-start` | `AssistantService` | liga a escuta: carrega e aquece o Whisper (~10 s) ou calibra o microfone do Google (~0,5 s), depois some |
+| `listen-stop` | `RealtimeSpeechToText` | fecha o RealtimeSTT sem travar quem desligou. **Não é daemon**: ao sair do app, o Python espera ela fechar o processo do microfone |
 | `asyncio.to_thread` | o SDK do agente e o TTS | ferramentas síncronas do agente; escrita do áudio na placa de som |
 
 Por que tudo de decisão numa thread só? Porque o estado (`_state`, `_speech_pending`, `_playing`...) é alterado por eventos que chegam de várias threads (microfone, fala, agente). Em vez de usar travas (locks), cada evento é **agendado** na thread `assistant` com `_call(...)`, e lá eles rodam um de cada vez.
@@ -116,7 +118,7 @@ Com a voz desligada, `_ask` chama direto `_show_answer(answer, IDLE)`: o "..." s
 
 ### 3.4 Pergunta falada
 
-O `SpeechToText` chama `on_text` na thread de escuta → `_call(_on_heard, text)` → na thread do serviço, `_on_heard` decide:
+O motor de escuta chama `on_text` na thread dele → `_call(_on_heard, text, stt)` → na thread do serviço, `_on_heard` ignora texto de uma escuta que já foi trocada (`stt is not self._stt`), apaga o texto parcial e decide:
 
 Ele escuta tudo, sem precisar de palavra de ativação. As palavras de ativação (`wake_words` no config: "Bob", "Ei Bob", "Ok Bob"...) só servem para furar o filtro de eco: `_wake_command(text)` devolve o pedido que vem depois delas, ou `None` se a frase não começa com uma.
 
@@ -126,6 +128,8 @@ Ele escuta tudo, sem precisar de palavra de ativação. As palavras de ativaçã
    - senão é você interrompendo → `_stop_speech()` e segue. Se você disse só "Bob", ele para e espera o pedido.
 2. Se ainda está pensando na pergunta anterior → ignora.
 3. Senão → `_on_user_message(text)`, igual à pergunta digitada.
+
+Enquanto você fala, o RealtimeSTT manda o texto parcial (`on_partial`) → `_call(_on_partial, text, stt)`. Ele só vai para a tela (`on_partial_text`) se `stt_partial` estiver ligado, se não estiver pensando, e se não for hora de eco (falando ou até 3 s depois), a menos que comece com uma palavra de ativação. Assim o eco do Bob não aparece como se fosse você falando.
 
 ### 3.5 Clique no Bob
 
@@ -231,17 +235,51 @@ As funções com `@bob_tool` são as que o modelo vê; os docstrings (com a seç
 
 ### 4.3 [src/voice/](src/voice/): ouvir e falar (sem Qt, reaproveitável)
 
-#### [speech_to_text.py](src/voice/speech_to_text.py): classe `SpeechToText`
+#### [speech_to_text.py](src/voice/speech_to_text.py): `SpeechToText` e `GoogleSpeechToText`
 
-- `__init__(language, pause_threshold, phrase_time_limit)`: `pause_threshold=0.8` = 0,8 s de silêncio encerra a frase. `dynamic_energy_threshold=True` se adapta ao barulho do ambiente.
+**`SpeechToText`** é um `Protocol`: o que o serviço espera de qualquer motor de escuta. Tem `language`, `is_listening`, `start(on_text, on_error, on_partial)` e `stop()`. Os dois motores seguem esse formato sem herdar de nada.
+
+**`GoogleSpeechToText`**: o motor antigo, pelo reconhecedor do Google. Não tem texto parcial: ignora `on_partial`.
+- `__init__(language, pause_threshold, phrase_time_limit, device_index)`: `pause_threshold=0.8` = 0,8 s de silêncio encerra a frase. `dynamic_energy_threshold=True` se adapta ao barulho do ambiente. `device_index=None` usa o microfone padrão.
 - `is_listening`: `True` enquanto a escuta contínua está ligada.
-- `start(on_text, on_error)`: calibra com o ruído de fundo (`adjust_for_ambient_noise`) e chama `listen_in_background`, que cria a thread de escuta. `on_text` é chamado **naquela thread**. Sem microfone, levanta `OSError`.
+- `start(on_text, on_error, on_partial)`: calibra com o ruído de fundo (`adjust_for_ambient_noise`) e chama `listen_in_background`, que cria a thread de escuta. `on_text` é chamado **naquela thread**. Sem microfone, levanta `OSError`.
   - `on_audio` (função interna): cada frase captada vai para `_recognize`.
 - `stop()`: para a escuta (`wait_for_stop=False` não trava quem chamou).
 - `listen_once(timeout)`: escuta **uma** frase e devolve o texto (bloqueia). Bom para um CLI por voz.
 - `transcribe_file(path)`: transcreve um WAV (usado nos testes de eco).
 - `_recognize(audio, on_error)`: `recognize_google`. `UnknownValueError` (barulho, fala incompreensível) → `None`; `RequestError` (sem internet) → `on_error`, ou levanta se não houver `on_error`.
 - `paused`: sobrou da versão antiga (pausava durante a fala). O serviço não usa mais, porque a escuta precisa continuar para dar para interromper.
+
+#### [realtime_speech_to_text.py](src/voice/realtime_speech_to_text.py): classe `RealtimeSpeechToText`
+
+O motor padrão: o [RealtimeSTT](https://github.com/KoljaB/RealtimeSTT) cuida do microfone, de saber quando você começa e para de falar (VAD) e do texto parcial; o Whisper (faster-whisper) transcreve **no próprio PC**.
+
+- `register_cuda_libraries()`: o Whisper na GPU precisa do cuBLAS e do cuDNN do CUDA 12. Eles vêm pelos pacotes `nvidia-cublas-cu12` e `nvidia-cudnn-cu12` do pip, numa pasta que o Windows não procura. A função registra essas pastas com `os.add_dll_directory` e no `PATH`, porque o ctranslate2 carrega as DLLs só na primeira transcrição.
+- `whisper_language(language)`: "pt-BR" vira "pt", o formato do Whisper.
+- `__init__(language, model, device_index, pause_threshold, use_microphone)`: só guarda as opções. `use_microphone=False` faz o áudio chegar por `feed_audio` (usado nos testes, sem gravar nada).
+- `start(on_text, on_error, on_partial)`: **bloqueia** ~10 s, por isso o serviço chama numa thread à parte.
+  - `_load_models()` carrega os dois modelos;
+  - `_create_recorder(...)` cria o `AudioToTextRecorder`;
+  - por fim sobe a thread `listen`.
+  - Se `stop()` for chamado durante a carga, `_generation` muda, e o `start` desiste sem ligar o microfone.
+  - Erro de carga sobe como exceção (o serviço então tenta o Google).
+- `stop()`: marca como parado e fecha o gravador na thread `listen-stop` (`abort()` + `shutdown()`). Essa thread **não é daemon**: o RealtimeSTT lê o microfone num processo filho que não é daemon no Windows, e se o app saísse sem fechá-lo, o Python ficaria esperando para sempre.
+- `feed_audio(pcm, sample_rate)`: entrega áudio no lugar do microfone.
+- `_load_models()`: tenta a GPU (`cuda`, `float16`) e, se der qualquer erro (sem placa NVIDIA, sem as DLLs, pouca memória), a CPU (`int8`). Guarda em `device` qual ficou.
+- `_load_models_on(device, compute_type)`: cria o modelo da frase final (`model`, `beam_size` 5) e o do parcial (`PARTIAL_MODEL = "tiny"`, `beam_size` 3), pelo adaptador do próprio RealtimeSTT (`create_transcription_engine`). Faz uma transcrição de 1 s de silêncio para aquecer: a primeira na GPU leva ~3 s.
+  - **Por que carregar os modelos aqui, e não deixar o RealtimeSTT criar?** Ele só usa a GPU se `torch.cuda.is_available()`, e o PyTorch do PyPI para Windows é só de CPU. Passando os modelos prontos como `transcription_executor` e `realtime_transcription_executor`, a GPU funciona sem o PyTorch com CUDA (~2,5 GB a mais), e não há processo extra de transcrição.
+- `_create_recorder(...)`: o `AudioToTextRecorder`. Opções principais:
+  - `on_realtime_transcription_stabilized` para o parcial (a versão "estabilizada" pisca menos);
+  - `post_speech_silence_duration` = 0,8 s, igual ao Google;
+  - `no_log_file=True`, senão ele cria um `realtimesst.log` na pasta atual;
+  - `spinner=False`.
+- `_listen(...)`: o laço da thread `listen`. `recorder.text()` espera a próxima frase. Se der erro com a escuta ainda ligada, marca como parada **antes** de chamar `on_error`. Assim o serviço vê que ela não está mais ouvindo, desliga a opção e avisa `MIC_ERROR`.
+
+#### [microphones.py](src/voice/microphones.py): microfones do Windows
+
+- `list_microphones()`: nomes das entradas de áudio, para a janela de configurações.
+- `find_microphone(name)`: o índice do PyAudio desse nome, ou `None` (vazio ou desconectado = o padrão). O config guarda o **nome**, porque o índice muda quando um aparelho é plugado ou tirado.
+- `_input_devices()`: só a API de áudio padrão do Windows, porque cada aparelho aparece uma vez por API (MME, DirectSound, WASAPI...). Também tira o "Microsoft Sound Mapper", que não é um aparelho.
 
 #### [text_to_speech.py](src/voice/text_to_speech.py): classe `TextToSpeech`
 
@@ -300,6 +338,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `on_mouth(openness)`: abertura da boca, ~23 vezes por segundo.
 - `on_listening_changed(enabled)`: a escuta ligou ou desligou.
 - `on_sleeping_changed(sleeping)`: ele dormiu ou acordou.
+- `on_partial_text(text)`: o que você está falando, antes de a frase terminar. `""` apaga.
 
 **`AssistantService`**, atributos do `__init__`:
 - `_state`: estado atual.
@@ -310,6 +349,9 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_spoken_text` / `_spoken_until`: o que ele falou e até quando ainda pode chegar eco.
 - `_loop` + `_thread`: o loop asyncio que roda `run_forever` na thread `assistant`.
 - `_speech`: executor de 1 thread, então as falas ficam em fila, uma por vez.
+- `_stt` / `_stt_settings`: o motor de escuta e os valores do config com que ele foi criado (`STT_KEYS`), para o reload saber se precisa recriar.
+- `_stt_starting`: o motor que está carregando, para não carregar duas vezes se "Ouvir" for ligado de novo no meio.
+- `_partial_shown`: há um texto parcial na tela.
 - `_sleeping` / `_sleep_timer`: se está dormindo e o `TimerHandle` da contagem para dormir (`loop.call_later`), recomeçada a cada interação.
 
 **API pública** (pode ser chamada de qualquer thread):
@@ -338,11 +380,16 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_stop_speech()`: cancela e mostra a resposta pendente em texto.
 - `_set_speaking(enabled)`: salva na config; ao desligar, cala na hora.
 - `_set_listening(enabled)`: salva, liga ou desliga o microfone e avisa.
-- `_start_listening()` / `_run_listener()`: a calibração demora, então roda numa thread descartável. `on_text` e `on_error` do microfone também voltam pelo `_call`.
-- `_on_heard(text)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
+- `_make_stt(engine)`: cria o motor do config (`stt_engine`), ou o pedido, com o idioma, o modelo e o microfone (`_find_microphone`, que usa o padrão se o escolhido sumiu).
+- `_start_listening()`: liga numa thread descartável (`listen-start`). Não faz nada se já estiver ouvindo ou carregando o mesmo motor (`_stt_starting`).
+- `_run_listener(stt)`: chama `stt.start(...)`, que bloqueia enquanto carrega. `on_text`, `on_error` e `on_partial` voltam pelo `_call`, junto com o motor de onde vieram.
+- `_on_started(stt)`: terminou de carregar. Se nesse meio tempo a escuta foi desligada ou trocada, desliga de novo (senão o microfone ficaria ligado).
+- `_on_start_failed(stt, message)`: não ligou. Se era o RealtimeSTT, troca para o Google nesta sessão e avisa `STT_FALLBACK`; se era o Google, segue para `_on_listening_failed`.
+- `_on_partial(text, stt)` / `_clear_partial()`: mostram e apagam o texto parcial (ver [3.4](#34-pergunta-falada)). O parcial também conta como interação para o sono.
+- `_on_heard(text, stt)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
 - `_wake_command(text)`: o pedido depois da palavra de ativação, ou `None`. Se a própria fala do Bob começa com a palavra ("Bob aqui!"), uma frase parecida com ela continua sendo tratada como eco.
 - `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
-- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se o idioma mudou (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso. No fim chama `_touch()`, porque `sleep_after` pode ter mudado.
+- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se mudou o idioma, o motor, o modelo ou o microfone (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso. No fim chama `_touch()`, porque `sleep_after` pode ter mudado.
 - `_touch()`: acorda (avisa `on_sleeping_changed(False)` se estava dormindo), cancela a contagem e agenda `_fall_asleep` para daqui a `sleep_after` segundos. Com `0`, não agenda: nunca dorme.
 - `_fall_asleep()`: se estiver pensando, falando ou com fala pendente, só recomeça a contagem (por segurança, já que `_set_state` também a recomeça). Senão marca `_sleeping` e avisa `on_sleeping_changed(True)`.
 - `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
@@ -396,6 +443,7 @@ Configurações:
 - `restore_settings()`: `config.restore_defaults()`, recarrega os campos e `_use_new_settings()`.
 - `_use_new_settings()`: `character.reload()` (tamanho e imagens), ajusta a janela e a puxa para dentro da tela, `chat.reload()` (nome e avatar), reposiciona os balões e chama `service.reload_settings()`.
 - `eventFilter(obj, event)`: instalado no personagem e no chat. Quando um deles é ativado com as configurações abertas, as configurações voltam para a frente (`QTimer.singleShot(0, ...)` espera o Windows terminar de trazer a outra janela).
+- `_events.partial_text → chat.set_partial`: o texto parcial vai **só para o chat**. O balão em cima do personagem continua sendo só do Bob.
 - `_events.listening_changed` e a opção "Falar respostas" chamam `settings.sync_value(...)`, para a janela não mostrar um valor velho se a opção mudar pelo menu ou se o microfone falhar.
 
 Menu:
@@ -475,6 +523,8 @@ Sinais: `submitted(str)` (Enter ou ➤), `typing` (cada tecla no campo, para o B
 
 - `__init__(config)`: janela sem moldura, transparente e de tamanho fixo. O painel branco arredondado é desenhado no `paintEvent` (janela transparente não pinta o fundo pelo stylesheet). As margens do layout deixam espaço para a borda e a sombra.
 - `add_message(text, speaker)`: cria um `_MessageBubble` e o coloca numa linha com um espaço elástico (`addStretch`) do lado oposto. Por isso as suas ficam à direita e as do Bob à esquerda. `insertLayout(count() - 1, ...)` insere antes do espaço elástico final, que mantém as mensagens no topo enquanto são poucas.
+- `set_partial(text)` / `partial_text`: a bolha provisória do que você está falando (`_PartialBubble`). É criada na primeira atualização, depois só tem o texto trocado ("🎤 texto…"), e some com `""`. Fica sempre por último: `add_message` insere antes dela.
+- `_remove_partial()`: tira a bolha e, se não há nenhuma mensagem, volta a dica "Diga oi".
 - `set_busy(busy)`: "digitando..." no cabeçalho, campo e botão desabilitados; ao terminar, devolve o foco ao campo.
 - `show_and_focus()`: `activateWindow()` é necessário porque janela `Tool` sem moldura não recebe teclado sozinha.
 - `reload()`: relê nome e avatar depois de mudar as configurações.
@@ -486,6 +536,8 @@ Sinais: `submitted(str)` (Enter ou ➤), `typing` (cada tecla no campo, para o B
 - `paintEvent()`: chama `paint_panel` do [style.py](src/desktop/ui/style.py).
 
 **Classe `_MessageBubble`**: uma mensagem (texto e horário `HH:MM`). Cada lado tem as próprias cores e um canto menos arredondado do lado de quem fala, lembrando a pontinha do balão do WhatsApp. `setMaximumWidth` mais `setWordWrap` fazem o texto quebrar em várias linhas. `TextSelectableByMouse` permite copiar a resposta.
+
+**Classe `_PartialBubble`**: a bolha do texto parcial. Clarinha, com borda tracejada e texto em itálico, sem horário, para não parecer uma mensagem já enviada.
 
 #### [ui/settings_window.py](src/desktop/ui/settings_window.py): classe `SettingsWindow`
 
@@ -499,9 +551,10 @@ Sinais: `applied(dict)` (valores validados), `restore_requested` (confirmou rest
 - `_build_pages()` / `_build_page(fields)`: uma página rolável por seção. Os campos vão num `QGridLayout` de `COLUMNS` (2) colunas da mesma largura, alinhados no topo. Os campos das abas escondidas continuam em `_editors`, então ler, gravar e validar funciona igual em todas.
 - `current_tab` / `show_tab(title)`: a aba aberta e abrir uma pelo nome.
 - `_update_status()`: além do cabeçalho e do Aplicar, põe "•" no nome da aba que tem campo diferente do salvo.
-- `_build_editor(field)`: escolhe o editor pelo tipo: número com botões "−" e "+" (`int`, `rate`, `pitch`), lista com opção de digitar outra (`choice`), caixinha (`bool`), texto, texto + "Escolher..." para caminhos (`file`, `folder`, `new_file`) e texto de várias linhas para os apelidos (`dict`).
+- `_build_editor(field)`: escolhe o editor pelo tipo: número com botões "−" e "+" (`int`, `rate`, `pitch`), lista com opção de digitar outra (`choice`), lista fechada com texto próprio para cada valor (`select`: "Whisper no PC" grava `"realtime"`, "Padrão do Windows" grava `""`), caixinha (`bool`), texto, texto + "Escolher..." para caminhos (`file`, `folder`, `new_file`) e texto de várias linhas para os apelidos (`dict`).
 - `_read(field)` / `_write(field, value)`: convertem entre o campo e o formato do `settings.json`: `20` ↔ `"+20%"`, `15` ↔ `"+15Hz"`, `"Bob, Ei Bob"` ↔ `["Bob", "Ei Bob"]` e as linhas `apelido = nome` ↔ dicionário.
-- `load()`: preenche os campos com o que está salvo e guarda esse estado em `_saved`. `is_dirty()` compara os campos com `_saved`, já no mesmo formato.
+- `_fill_options(field)`: preenche um `select` com `options` (fixas) ou `options_from` (lidas na hora, como os microfones de `_microphone_options`). Se um valor salvo não está na lista (microfone desconectado), `_write` o acrescenta como "nome (não encontrado)", para não trocar a escolha sem você pedir.
+- `load()`: relê as listas que mudam, preenche os campos com o que está salvo e guarda esse estado em `_saved`. `is_dirty()` compara os campos com `_saved`, já no mesmo formato.
 - `sync_value(key, value)`: atualiza um campo que mudou por fora sem marcá-lo como alterado.
 - `_apply()`: `_problems()` confere nome, modelo e endereço obrigatórios e se os arquivos e pastas existem (resolvidos a partir do `BASE_DIR`, como o `Config` faz). Com problema, avisa e não aplica; senão emite `applied`. Devolve se aplicou.
 - `_on_apply_clicked()`: o botão **Aplicar**. Chama `_apply()` e, se deu certo, emite `close_requested` (a janela fecha); com erro ela continua aberta.
@@ -546,9 +599,10 @@ Você fala "que horas são?" com "Ouvir" e "Falar respostas" ligados:
 
 | Tempo | Onde | O que acontece |
 |---|---|---|
-| 0,0 s | thread de escuta | você termina a frase; o áudio vai para o Google |
-| ~0,8 s | thread de escuta → `_call` | `on_text("que horas são?")` |
-| | thread `assistant` | `_on_heard`: não está falando, não está pensando → `_on_user_message` |
+| antes | thread do RealtimeSTT → `_call` | enquanto você fala, `on_partial("que horas")` → bolha tracejada no chat |
+| 0,0 s | thread `listen` | você termina a frase; depois de 0,8 s de silêncio, o Whisper transcreve na GPU (~0,3 s) |
+| ~1,1 s | thread `listen` → `_call` | `on_text("Que horas são?")` |
+| | thread `assistant` | `_on_heard`: apaga o parcial; não está falando, não está pensando → `_on_user_message` |
 | | thread Qt | sua mensagem no chat, "..." em cima do Bob, animação de pensando |
 | | thread `assistant` | `await bob.chat` → modelo chama `get_datetime("hora")` → "São 14:05!" |
 | ~2 s | thread `assistant` | voz ligada: `_speech_pending`, `_speak` vai para a fila |
@@ -566,7 +620,7 @@ O CLI hoje usa só o `Bob` (texto puro, `await bob.chat`). Como nada fora de `sr
 
 **Voz no terminal, sem o serviço** (simples, sem interrupção):
 ```python
-stt = SpeechToText()
+stt = GoogleSpeechToText()                  # listen_once é só do motor do Google
 tts = TextToSpeech(voice=..., rate=..., pitch=...)
 texto = stt.listen_once()                   # bloqueia até você falar
 resposta = await bob.chat(texto)
