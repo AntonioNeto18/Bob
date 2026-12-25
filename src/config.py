@@ -28,6 +28,10 @@ DEFAULTS: dict[str, Any] = {
     "memory_file": "bob_memory.db",                 # histórico da conversa (SQLite)
     "memory_limit": 20,                               # quantas mensagens do histórico vão para o modelo
     "speech_language": "pt-BR",                       # idioma do reconhecimento de voz
+    "stt_engine": "realtime",                         # escuta: "realtime" (Whisper no PC) ou "google" (manda o áudio)
+    "stt_model": "small",                             # modelo do Whisper: tiny, base, small, medium, large-v3-turbo
+    "microphone": "",                                 # nome do microfone ("" = o padrão do Windows)
+    "stt_partial": True,                              # mostra no chat o que você está falando, antes de terminar
     "tts_voice": "pt-BR-AntonioNeural",               # voz do Bob (edge-tts --list-voices)
     "tts_rate": "+20%",                               # velocidade: "+20%" mais rápido, "-10%" mais devagar
     "tts_pitch": "+15Hz",                             # tom: "+10Hz" mais agudo, "-10Hz" mais grave
