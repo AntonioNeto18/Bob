@@ -3,10 +3,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
-from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
-                               QVBoxLayout, QWidget)
-from PySide6.QtGui import QFont, QPaintEvent
+from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtGui import QFont, QGuiApplication, QPaintEvent, QScreen
 from PySide6.QtCore import QPoint, Qt, Signal
 
 from src.config import ASSETS_DIR, BASE_DIR, Config
@@ -129,6 +129,14 @@ PRIMARY_BUTTON: str = f"""
     QPushButton:disabled {{ background: {SOFT_BLUE}; }}
 """
 
+# As abas: "pílulas" claras, a escolhida fica azul
+TAB_BUTTON: str = f"""
+    QPushButton {{ color: {INK}; background: {FIELD_BG}; border: 2px solid {FIELD_BORDER}; border-radius: 17px;
+                   padding: 0 18px; }}
+    QPushButton:hover {{ border-color: {BLUE}; color: {BLUE}; }}
+    QPushButton:checked {{ color: white; background: {BLUE}; border-color: {BLUE}; }}
+"""
+
 SECONDARY_BUTTON: str = f"""
     QPushButton {{ color: {INK}; background: white; border: 2px solid {FIELD_BORDER}; border-radius: 17px;
                    padding: 0 16px; }}
@@ -149,9 +157,11 @@ class SettingsWindow(QWidget):
     drag_moved: Signal = Signal(QPoint)
     drag_finished: Signal = Signal()
 
-    WIDTH: int = 440
-    HEIGHT: int = 600
+    WIDTH: int = 1100
+    HEIGHT: int = 700
+    SCREEN_MARGIN: int = 40  # em telas menores que isso + a margem, a janela encolhe para caber
     HEADER_HEIGHT: int = 58
+    COLUMNS: int = 2         # campos lado a lado em cada aba
     TITLE: str = "Configurações"
 
     def __init__(self, config: Config) -> None:
@@ -165,18 +175,24 @@ class SettingsWindow(QWidget):
                             | Qt.WindowType.Tool)
         # Janela transparente: o painel branco arredondado é desenhado no paintEvent
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(self.WIDTH + SHADOW_OFFSET, self.HEIGHT + SHADOW_OFFSET)
+        self._width: int
+        self._height: int
+        self._width, self._height = self._fit_to_screen()
+        self.setFixedSize(self._width + SHADOW_OFFSET, self._height + SHADOW_OFFSET)
         self.setWindowTitle(self.TITLE)
 
         self._status: QLabel
         self._drag: DragDetector
         self._apply_button: QPushButton
+        self._tabs: list[QPushButton] = []  # uma aba por seção de SECTIONS, na mesma ordem
+        self._pages: QStackedWidget
 
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(BORDER, BORDER, BORDER + SHADOW_OFFSET, BORDER + SHADOW_OFFSET)
         layout.setSpacing(0)
         layout.addWidget(self._build_header())
-        layout.addWidget(self._build_form(), 1)
+        layout.addWidget(self._build_tab_bar())
+        layout.addWidget(self._build_pages(), 1)
         layout.addWidget(self._build_footer())
         self.load()
 
@@ -205,6 +221,18 @@ class SettingsWindow(QWidget):
     def is_dirty(self) -> bool:
         """Diz se há mudanças nos campos que ainda não foram aplicadas."""
         return self.values() != self._saved
+
+    @property
+    def current_tab(self) -> str:
+        """O nome da aba aberta."""
+        return SECTIONS[self._pages.currentIndex()][0]
+
+    def show_tab(self, title: str) -> None:
+        """Abre a aba com esse nome (ex.: "Voz")."""
+        for index, (section, _) in enumerate(SECTIONS):
+            if section == title:
+                self._tabs[index].setChecked(True)
+                self._pages.setCurrentIndex(index)
 
     def show_and_raise(self) -> None:
         """Mostra a janela por cima de tudo, já ativa."""
@@ -247,8 +275,38 @@ class SettingsWindow(QWidget):
         self._drag.drag_finished.connect(self.drag_finished)
         return header
 
-    def _build_form(self) -> QScrollArea:
-        """Monta a área rolável com uma seção por grupo de configurações."""
+    def _build_tab_bar(self) -> QWidget:
+        """Monta a fileira de abas, uma por seção (Personagem, Voz...)."""
+        bar: QWidget = QWidget()
+        bar.setStyleSheet(f"background: transparent; border-bottom: 1px solid {FIELD_BORDER};")
+        row: QHBoxLayout = QHBoxLayout(bar)
+        row.setContentsMargins(18, 12, 18, 12)
+        row.setSpacing(8)
+        group: QButtonGroup = QButtonGroup(bar)  # só uma aba marcada por vez
+        for index, (title, _) in enumerate(SECTIONS):
+            tab: QPushButton = QPushButton(title)
+            tab.setCheckable(True)
+            tab.setFixedHeight(34)
+            tab.setFont(font(13, QFont.Weight.DemiBold))
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.setStyleSheet(TAB_BUTTON)
+            tab.clicked.connect(lambda _=False, page=index: self._pages.setCurrentIndex(page))
+            group.addButton(tab)
+            self._tabs.append(tab)
+            row.addWidget(tab)
+        row.addStretch(1)
+        self._tabs[0].setChecked(True)
+        return bar
+
+    def _build_pages(self) -> QStackedWidget:
+        """Monta uma página rolável por seção, com os campos em colunas."""
+        self._pages = QStackedWidget()
+        for _, fields in SECTIONS:
+            self._pages.addWidget(self._build_page(fields))
+        return self._pages
+
+    def _build_page(self, fields: list[_Field]) -> QScrollArea:
+        """Monta a página de uma aba: os campos lado a lado, rolando se não couberem."""
         scroll: QScrollArea = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -258,19 +316,16 @@ class SettingsWindow(QWidget):
         form: QWidget = QWidget()
         form.setObjectName("form")
         form.setStyleSheet(STYLE)
-        column: QVBoxLayout = QVBoxLayout(form)
-        column.setContentsMargins(18, 12, 18, 16)
-        column.setSpacing(12)
-
-        for title, fields in SECTIONS:
-            section: QLabel = QLabel(title)
-            section.setObjectName("section")
-            section.setFont(font(15, QFont.Weight.Bold))
-            column.addSpacing(4)
-            column.addWidget(section)
-            for field in fields:
-                column.addWidget(self._build_field(field))
-        column.addStretch(1)
+        grid: QGridLayout = QGridLayout(form)
+        grid.setContentsMargins(24, 18, 24, 18)
+        grid.setHorizontalSpacing(32)
+        grid.setVerticalSpacing(18)
+        for position, field in enumerate(fields):
+            grid.addWidget(self._build_field(field), position // self.COLUMNS, position % self.COLUMNS,
+                           Qt.AlignmentFlag.AlignTop)
+        for column in range(self.COLUMNS):
+            grid.setColumnStretch(column, 1)  # colunas da mesma largura
+        grid.setRowStretch(len(fields) // self.COLUMNS + 1, 1)  # empurra os campos para cima
 
         scroll.setWidget(form)
         return scroll
@@ -510,14 +565,27 @@ class SettingsWindow(QWidget):
         return problems
 
     def _update_status(self) -> None:
-        """Mostra no cabeçalho se há mudanças pendentes e habilita "Aplicar" só nesse caso."""
-        dirty: bool = self.is_dirty() if self._saved else False
+        """Mostra no cabeçalho e nas abas se há mudanças pendentes e habilita "Aplicar" só nesse caso."""
+        values: dict[str, Any] = self.values() if self._saved else {}
+        dirty: bool = bool(self._saved) and values != self._saved
         self._status.setText("alterações não aplicadas" if dirty else "tudo salvo")
         self._apply_button.setEnabled(dirty)
+        for tab, (title, fields) in zip(self._tabs, SECTIONS):
+            changed: bool = dirty and any(values[field.key] != self._saved.get(field.key) for field in fields)
+            tab.setText(f"{title} •" if changed else title)  # a bolinha diz em que aba você mexeu
+
+    def _fit_to_screen(self) -> tuple[int, int]:
+        """Largura e altura da janela: o tamanho normal ou, em telas pequenas, o que couber."""
+        screen: QScreen | None = QGuiApplication.primaryScreen()
+        if screen is None:
+            return self.WIDTH, self.HEIGHT
+        width: int = min(self.WIDTH, screen.availableGeometry().width() - self.SCREEN_MARGIN)
+        height: int = min(self.HEIGHT, screen.availableGeometry().height() - self.SCREEN_MARGIN)
+        return width, height
 
     def paintEvent(self, event: QPaintEvent) -> None:
         """Desenha o painel branco arredondado com cabeçalho azul, sombra e contorno."""
-        paint_panel(self, self.WIDTH, self.HEIGHT, self.HEADER_HEIGHT)
+        paint_panel(self, self._width, self._height, self.HEADER_HEIGHT)
 
 
 def _message(parent: QWidget, title: str, text: str, buttons: list[tuple[str, ButtonStyle]]) -> int:
