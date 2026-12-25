@@ -10,7 +10,9 @@ from src.assistant.state import AssistantState
 from src.config import Config
 from src.voice.interruption import is_stop_command, looks_like_echo, strip_wake_word
 from src.voice.lip_sync import MouthFollower
-from src.voice.speech_to_text import SpeechToText
+from src.voice.microphones import find_microphone
+from src.voice.realtime_speech_to_text import RealtimeSpeechToText
+from src.voice.speech_to_text import GoogleSpeechToText, SpeechToText
 from src.voice.text_to_speech import TextToSpeech
 
 
@@ -42,6 +44,9 @@ class AssistantListener:
     def on_sleeping_changed(self, sleeping: bool) -> None:
         """Avisa que o assistente dormiu (sem interação por um tempo) ou acordou."""
 
+    def on_partial_text(self, text: str) -> None:
+        """Mostra o que o usuário está falando antes de terminar a frase ("" = apagar)."""
+
 
 class AssistantService:
     """O "cérebro" do Bob: conversa com o agente, voz e interrupções. Sem Qt.
@@ -49,12 +54,14 @@ class AssistantService:
     Os métodos públicos podem ser chamados de qualquer thread; os avisos saem pelo
     AssistantListener. Por dentro, todas as decisões rodam numa única thread (a do loop
     asyncio do serviço), então o estado nunca é disputado entre threads. O agente roda
-    nesse mesmo loop, a fala tem uma thread própria e a escuta usa a do SpeechToText.
+    nesse mesmo loop, a fala tem uma thread própria e a escuta usa a do motor de escuta.
     """
 
     ECHO_WINDOW_S: float = 3.0  # depois de falar, ainda chegam transcrições da própria voz (o Google demora ~1 s)
     AGENT_ERROR: str = "Ops, não consegui pensar agora 😵 Tente de novo daqui a pouco."
     MIC_ERROR: str = "Não consegui usar o microfone 🎤"
+    STT_FALLBACK: str = "Não consegui carregar o Whisper, então vou te ouvir pelo Google por enquanto 🎧"
+    STT_KEYS: tuple[str, ...] = ("speech_language", "stt_engine", "stt_model", "microphone")  # mudou: recria a escuta
 
     def __init__(self, config: Config, listener: AssistantListener) -> None:
         """Prepara o serviço (threads, voz e escuta), sem começar nada ainda."""
@@ -71,12 +78,15 @@ class AssistantService:
         self._closed: bool = False
         self._sleeping: bool = False
         self._sleep_timer: asyncio.TimerHandle | None = None  # contagem para dormir, recomeçada a cada interação
+        self._partial_shown: bool = False                 # há um texto parcial na tela
+        self._stt_starting: SpeechToText | None = None    # escuta carregando (o Whisper leva alguns segundos)
 
         self._loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
         self._thread: threading.Thread = threading.Thread(
             target=self._loop.run_forever, name="assistant", daemon=True)
         self._speech: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech")
         self._stt: SpeechToText = self._make_stt()
+        self._stt_settings: tuple[Any, ...] = self._current_stt_settings()  # com o que a escuta foi criada
         self._tts: TextToSpeech = self._make_tts()
 
     # --- API pública (pode ser chamada de qualquer thread) -----------------
@@ -280,9 +290,11 @@ class AssistantService:
         self._stop_speech()  # a fala atual era da voz antiga
         self._tts = self._make_tts()
         self._bob = None  # recriado na próxima pergunta, com o modelo, a instrução e a memória novos
-        if self._stt.language != self._config.get("speech_language", "pt-BR"):
+        if self._stt_settings != self._current_stt_settings():
             self._stt.stop()
+            self._clear_partial()
             self._stt = self._make_stt()
+            self._stt_settings = self._current_stt_settings()
         if self.listening_enabled:
             self._start_listening()  # não faz nada se já estiver ouvindo
         else:
@@ -315,9 +327,26 @@ class AssistantService:
 
     # Escuta
 
-    def _make_stt(self) -> SpeechToText:
-        """Cria a escuta com o idioma da configuração."""
-        return SpeechToText(language=self._config.get("speech_language", "pt-BR"))
+    def _make_stt(self, engine: str | None = None) -> SpeechToText:
+        """Cria o motor de escuta da configuração (ou o pedido), com idioma e microfone."""
+        language: str = self._config.get("speech_language", "pt-BR")
+        device_index: int | None = self._find_microphone()
+        if (engine or self._config.get("stt_engine", "realtime")) == "google":
+            return GoogleSpeechToText(language=language, device_index=device_index)
+        return RealtimeSpeechToText(language=language, model=self._config.get("stt_model", "small"),
+                                    device_index=device_index)
+
+    def _find_microphone(self) -> int | None:
+        """Índice do microfone escolhido; se ele sumiu (ou der erro), o padrão do Windows."""
+        try:
+            return find_microphone(self._config.get("microphone", ""))
+        except Exception as e:  # PyAudio sem dispositivos de áudio
+            print(f"[voz] Não deu para listar os microfones: {type(e).__name__}: {e}")
+            return None
+
+    def _current_stt_settings(self) -> tuple[Any, ...]:
+        """Os valores da config com que a escuta é montada."""
+        return tuple(self._config.get(key) for key in self.STT_KEYS)
 
     def _set_listening(self, enabled: bool) -> None:
         """Salva a opção de ouvir e liga ou desliga o microfone."""
@@ -326,26 +355,75 @@ class AssistantService:
             self._start_listening()
         else:
             self._stt.stop()
+            self._clear_partial()
         self._listener.on_listening_changed(enabled)
 
     def _start_listening(self) -> None:
-        """Liga o microfone numa thread à parte (a calibração leva ~0,5 s)."""
-        if self._stt.is_listening:
-            return
-        threading.Thread(target=self._run_listener, name="listen-start", daemon=True).start()
+        """Liga a escuta numa thread à parte (calibrar ou carregar o Whisper demora)."""
+        if self._stt.is_listening or self._stt_starting is self._stt:
+            return  # já ouvindo, ou já carregando
+        self._stt_starting = self._stt
+        threading.Thread(target=self._run_listener, args=(self._stt,), name="listen-start", daemon=True).start()
 
-    def _run_listener(self) -> None:
-        """Calibra e começa a escutar, mandando o que ouvir para a thread do serviço."""
+    def _run_listener(self, stt: SpeechToText) -> None:
+        """Liga o motor (bloqueia enquanto carrega), mandando o que ouvir para a thread do serviço."""
         try:
-            self._stt.start(
-                on_text=lambda text: self._call(self._on_heard, text),
+            stt.start(
+                on_text=lambda text: self._call(self._on_heard, text, stt),
                 on_error=lambda message: self._call(self._on_listening_failed, message),
+                on_partial=lambda text: self._call(self._on_partial, text, stt),
             )
-        except Exception as e:  # ex.: OSError quando não há microfone
-            self._call(self._on_listening_failed, f"{type(e).__name__}: {e}")
+        except Exception as e:  # ex.: OSError quando não há microfone, Whisper que não carregou
+            self._call(self._on_start_failed, stt, f"{type(e).__name__}: {e}")
+            return
+        self._call(self._on_started, stt)
 
-    def _on_heard(self, text: str) -> None:
+    def _on_started(self, stt: SpeechToText) -> None:
+        """A escuta terminou de carregar: desliga de novo se ela foi desligada ou trocada no meio."""
+        if self._stt_starting is stt:
+            self._stt_starting = None
+        if stt is not self._stt or not self.listening_enabled:
+            stt.stop()
+
+    def _on_start_failed(self, stt: SpeechToText, message: str) -> None:
+        """A escuta não ligou: se era o RealtimeSTT, tenta o Google nesta sessão; senão, avisa."""
+        if self._stt_starting is stt:
+            self._stt_starting = None
+        if stt is not self._stt or not self.listening_enabled:
+            print(f"[voz] {message}")
+            return  # já foi trocada ou desligada: a falha não importa mais
+        if isinstance(stt, RealtimeSpeechToText):
+            print(f"[voz] O RealtimeSTT não iniciou: {message}")
+            self._stt = self._make_stt("google")
+            self._listener.on_notice(self.STT_FALLBACK)
+            self._start_listening()
+            return
+        self._on_listening_failed(message)
+
+    def _on_partial(self, text: str, stt: SpeechToText) -> None:
+        """Mostra o que está sendo falado, se não for eco da própria voz nem chegar fora de hora."""
+        if stt is not self._stt or not self._config.get("stt_partial", True):
+            return
+        if self._state == AssistantState.THINKING and self._speech_pending is None:
+            return  # pensando numa pergunta: o que vier agora é ignorado (ver _on_heard)
+        if self._speech_pending is not None or self._in_echo_window():
+            if self._wake_command(text) is None and self._config.get("echo_filter", True):
+                return  # durante a própria fala, o parcial seria quase sempre o eco dele
+        self._partial_shown = True
+        self._listener.on_partial_text(text)
+        self._touch()
+
+    def _clear_partial(self) -> None:
+        """Apaga o texto parcial da tela, se houver."""
+        if self._partial_shown:
+            self._partial_shown = False
+            self._listener.on_partial_text("")
+
+    def _on_heard(self, text: str, stt: SpeechToText | None = None) -> None:
         """Decide o que fazer com a frase ouvida: eco, comando de parar, interrupção ou pergunta."""
+        if stt is not None and stt is not self._stt:
+            return  # chegou de uma escuta que já foi trocada
+        self._clear_partial()  # a frase terminou: o parcial dá lugar a ela (ou some, se for eco)
         # Escuta tudo, sem precisar de palavra de ativação. Ela só serve para furar o filtro de eco:
         # "Bob, ..." nunca é descartado como eco, mesmo parecido com o que ele está falando.
         called: str | None = self._wake_command(text)

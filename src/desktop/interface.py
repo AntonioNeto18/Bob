@@ -93,6 +93,7 @@ class Interface(QWidget):
         self._events.mouth.connect(self.character.set_mouth)
         self._events.listening_changed.connect(lambda enabled: self.settings.sync_value("listen_enabled", enabled))
         self._events.sleeping_changed.connect(self.on_sleeping_changed)
+        self._events.partial_text.connect(self.chat.set_partial)  # só no chat: o balão em cima é do Bob
 
     # --- Posição das janelas -----------------------------------------------
 

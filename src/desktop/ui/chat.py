@@ -2,7 +2,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QPushButton, QScrollArea, QFrame,
-                               QVBoxLayout, QHBoxLayout, QScrollBar)
+                               QVBoxLayout, QHBoxLayout, QLayoutItem, QScrollBar)
 from PySide6.QtGui import QPainter, QColor, QFont, QPaintEvent, QPixmap
 from PySide6.QtCore import Qt, QPoint, Signal
 
@@ -55,6 +55,8 @@ class Chat(QWidget):
         self._empty_hint: QLabel
         self._input: QLineEdit
         self._send: QPushButton
+        self._partial_row: QHBoxLayout | None = None  # a bolha do que você está falando, sempre a última
+        self._partial_text: QLabel | None = None
 
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(BORDER, BORDER, BORDER + SHADOW_OFFSET, BORDER + SHADOW_OFFSET)
@@ -77,7 +79,29 @@ class Chat(QWidget):
         else:
             row.addWidget(bubble)
             row.addStretch(1)   # do Bob à esquerda
-        self._list.insertLayout(self._list.count() - 1, row)  # antes do espaço elástico do fim
+        # Antes do espaço elástico do fim e, se houver, da bolha do que você está falando
+        self._list.insertLayout(self._list.count() - 1 - (self._partial_row is not None), row)
+
+    def set_partial(self, text: str) -> None:
+        """Mostra (ou atualiza) o que você está falando, antes de terminar a frase; "" apaga."""
+        if not text:
+            self._remove_partial()
+            return
+        if self._partial_text is None:
+            self._empty_hint.hide()
+            bubble: _PartialBubble = _PartialBubble(self.BUBBLE_MAX_WIDTH)
+            self._partial_text = bubble.text
+            self._partial_row = QHBoxLayout()
+            self._partial_row.setContentsMargins(0, 0, 0, 0)
+            self._partial_row.addStretch(1)  # do seu lado, à direita
+            self._partial_row.addWidget(bubble)
+            self._list.insertLayout(self._list.count() - 1, self._partial_row)
+        self._partial_text.setText(f"🎤 {text}…")
+
+    @property
+    def partial_text(self) -> str:
+        """O texto parcial na tela ("" se não houver)."""
+        return "" if self._partial_text is None else self._partial_text.text()
 
     def set_busy(self, busy: bool) -> None:
         """Mostra "digitando..." e desabilita o campo enquanto o Bob pensa."""
@@ -235,6 +259,22 @@ class Chat(QWidget):
         p.end()
         return result
 
+    def _remove_partial(self) -> None:
+        """Tira a bolha do texto parcial."""
+        if self._partial_row is None:
+            return
+        while self._partial_row.count():
+            item: QLayoutItem | None = self._partial_row.takeAt(0)
+            widget: QWidget | None = item.widget() if item is not None else None
+            if widget is not None:
+                widget.deleteLater()
+        self._list.removeItem(self._partial_row)
+        self._partial_row.deleteLater()
+        self._partial_row = None
+        self._partial_text = None
+        if self._list.count() == 2:  # só a dica e o espaço elástico: nenhuma mensagem ainda
+            self._empty_hint.show()
+
     def _assistant_name(self) -> str:
         """Devolve o nome do assistente configurado."""
         return str(self.config.get("assistant_name") or "Bob")
@@ -291,3 +331,24 @@ class _MessageBubble(QFrame):
         time.setStyleSheet(f"color: {time_color}; background: transparent;")
         time.setAlignment(Qt.AlignmentFlag.AlignRight)
         layout.addWidget(time)
+
+
+class _PartialBubble(QFrame):
+    """A bolha provisória do que você está falando: clarinha, tracejada e em itálico, sem horário."""
+
+    def __init__(self, max_width: int) -> None:
+        """Monta a bolha vazia; o texto é trocado pelo Chat a cada atualização."""
+        super().__init__()
+        self.setObjectName("partial")
+        self.setStyleSheet(f"#partial {{ background: {FIELD_BG}; border: 2px dashed {SOFT_BLUE};"
+                           " border-radius: 14px; border-bottom-right-radius: 4px; }")
+        self.setMaximumWidth(max_width)
+        layout: QVBoxLayout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        self.text: QLabel = QLabel()
+        self.text.setWordWrap(True)
+        italic: QFont = font(14)
+        italic.setItalic(True)
+        self.text.setFont(italic)
+        self.text.setStyleSheet(f"color: {MUTED}; background: transparent;")
+        layout.addWidget(self.text)

@@ -1,20 +1,43 @@
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 import speech_recognition as sr
 
 
-class SpeechToText:
+class SpeechToText(Protocol):
+    """O que o serviço espera de um motor de escuta: ligar, desligar e entregar o texto ouvido."""
+
+    language: str
+
+    @property
+    def is_listening(self) -> bool:
+        """Diz se a escuta contínua está ligada."""
+        ...
+
+    def start(self, on_text: Callable[[str], None], on_error: Callable[[str], None] | None = None,
+              on_partial: Callable[[str], None] | None = None) -> None:
+        """Começa a escutar; os avisos chegam na thread do motor, não em quem chamou."""
+        ...
+
+    def stop(self) -> None:
+        """Para a escuta, sem travar quem chamou."""
+        ...
+
+
+class GoogleSpeechToText:
     """Escuta pelo microfone e transcreve com o reconhecedor de voz do Google. Sem Qt.
 
     Atenção: o áudio de cada frase captada é enviado ao Google para ser transcrito.
+    Não tem texto parcial: a frase só chega depois que você termina de falar.
     """
 
     def __init__(self, language: str = "pt-BR", pause_threshold: float = 0.8,
-                 phrase_time_limit: float = 15) -> None:
-        """Prepara o reconhecedor (idioma, silêncio que encerra a frase e duração máxima)."""
+                 phrase_time_limit: float = 15, device_index: int | None = None) -> None:
+        """Prepara o reconhecedor (idioma, silêncio que encerra a frase, duração máxima e microfone)."""
         self.language: str = language
         self.phrase_time_limit: float = phrase_time_limit
+        self.device_index: int | None = device_index  # None = microfone padrão do Windows
 
         self.recognizer: sr.Recognizer = sr.Recognizer()
         self.recognizer.pause_threshold = pause_threshold
@@ -28,14 +51,15 @@ class SpeechToText:
         """Diz se a escuta contínua está ligada."""
         return self._stop_listening is not None
 
-    def start(self, on_text: Callable[[str], None],
-              on_error: Callable[[str], None] | None = None) -> None:
+    def start(self, on_text: Callable[[str], None], on_error: Callable[[str], None] | None = None,
+              on_partial: Callable[[str], None] | None = None) -> None:
         """Começa a escutar continuamente numa thread própria (levanta OSError sem microfone)."""
-        # on_text e on_error são chamados NA THREAD DE ESCUTA, não em quem chamou start()
+        # on_text e on_error são chamados NA THREAD DE ESCUTA, não em quem chamou start().
+        # on_partial é ignorado: o Google só devolve a frase inteira.
         if self.is_listening:
             return
 
-        microphone: sr.Microphone = sr.Microphone()
+        microphone: sr.Microphone = sr.Microphone(device_index=self.device_index)
         with microphone as source:
             self.recognizer.adjust_for_ambient_noise(source, duration=0.5)  # calibra com o ruído de fundo
 
@@ -60,7 +84,7 @@ class SpeechToText:
 
     def listen_once(self, timeout: float = 5) -> str | None:
         """Escuta uma única frase (bloqueia) e devolve o texto, ou None se não entendeu."""
-        with sr.Microphone() as source:
+        with sr.Microphone(device_index=self.device_index) as source:
             self.recognizer.adjust_for_ambient_noise(source, duration=0.5)
             try:
                 audio: sr.AudioData = self.recognizer.listen(
