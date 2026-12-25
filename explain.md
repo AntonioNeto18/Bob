@@ -154,7 +154,7 @@ O chat também fecha pelo X do cabeçalho.
 
 **Classe `Config`**
 - `__init__(config_file)`: guarda o caminho e já carrega os dados.
-- `WINDOW_STATE_KEYS`: as posições das janelas (`position`, `chat_position`, `settings_position`). Não são preferências, então "Restaurar padrão" as mantém.
+- `WINDOW_STATE_KEYS`: as posições das janelas (`position`, `chat_position`). Não são preferências, então "Restaurar padrão" as mantém.
 - `load_config()`: `copy.deepcopy(DEFAULTS)` faz uma **cópia** completa (alterar `data`, inclusive listas e dicionários como `wake_words` e `apps`, não altera `DEFAULTS`); depois `data.update(json...)` sobrepõe com o que estiver salvo. JSON quebrado não derruba o app: avisa e usa os padrões.
 - `save_config()`: grava tudo. `ensure_ascii=False` mantém acentos legíveis no arquivo.
 - `get(key, default)` / `set(key, value)`: `set` salva no disco na hora.
@@ -413,7 +413,8 @@ Posição das janelas:
 - `place_chat()`: o mesmo para o chat (`chat_position` na config), com o canto inferior **esquerdo** como padrão.
 - `clamp_to_screen(window, pos)`: vale para qualquer janela (personagem ou chat). Usa o monitor onde está o **centro** dela e limita x e y para não sair da tela.
 - `save_position()` / `save_chat_position()`: fim do arraste, então salva.
-- `place_settings()` / `save_settings_position()` / `on_settings_dragged(delta)`: o mesmo para a janela de configurações, com o **centro** da tela como padrão.
+- `place_settings()`: a janela de configurações sempre abre no **centro** da tela onde o personagem está. A posição não é salva, porque com 1100 × 700 uma posição antiga a deixaria torta ou cortada.
+- `on_settings_dragged(delta)` / `end_settings_drag()`: arrastar enquanto está aberta, com a mesma lógica do chat, mas sem salvar no fim.
 - `reset_position()`: "Voltar para o canto" devolve personagem e chat aos cantos padrão e as configurações ao centro.
 
 Reações ao personagem e ao chat:

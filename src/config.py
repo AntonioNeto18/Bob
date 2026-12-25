@@ -59,7 +59,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 # Posições das janelas, salvas sozinhas ao arrastar: não são preferências, então "Restaurar padrão" as mantém
-WINDOW_STATE_KEYS: set[str] = {"position", "chat_position", "settings_position"}
+WINDOW_STATE_KEYS: set[str] = {"position", "chat_position"}
 
 
 class Config:

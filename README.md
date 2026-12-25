@@ -157,7 +157,7 @@ Digite `sair`, `exit` ou `quit` (ou Ctrl+C) para encerrar. A memória é a mesma
 | Arrastar o Bob | Move o personagem e os balões juntos |
 | Arrastar o cabeçalho do chat | Move o chat |
 | Engrenagem do chat | Abre as configurações |
-| Arrastar o cabeçalho das configurações | Move as configurações |
+| Arrastar o cabeçalho das configurações | Move as configurações enquanto estão abertas. Elas sempre abrem no centro da tela |
 | Botão direito no Bob | Menu com **Ouvir**, **Falar respostas**, **Configurações**, **Voltar para o canto** (devolve personagem e chat aos cantos e as configurações ao centro) e **Sair** |
 
 **Voz** (com **Ouvir** ligado):
@@ -204,7 +204,7 @@ Se editar o arquivo à mão, feche e abra o Bob depois.
 | `dialog_duration` | `3000` | Quanto tempo cada balão fica na tela, em milissegundos |
 | `max_dialogs` | `4` | Máximo de balões empilhados; acima disso, o mais antigo sai |
 | `sleep_after` | `40` | Segundos sem interação até ele dormir; `0` desliga o sono |
-| `position` / `chat_position` / `settings_position` | — | Últimas posições do personagem, do chat e das configurações, salvas automaticamente |
+| `position` / `chat_position` | — | Últimas posições do personagem e do chat, salvas automaticamente |
 | **Agente** | | |
 | `model` | `"openai/gpt-oss-20b"` | Modelo do Groq |
 | `groq_base_url` | `"https://api.groq.com/openai/v1"` | Endereço da API |

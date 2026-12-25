@@ -81,7 +81,7 @@ class Interface(QWidget):
         self.settings.restore_requested.connect(self.restore_settings)
         self.settings.close_requested.connect(self.settings.hide)
         self.settings.drag_moved.connect(self.on_settings_dragged)
-        self.settings.drag_finished.connect(self.save_settings_position)
+        self.settings.drag_finished.connect(self.end_settings_drag)
         # A janela de configurações fica por cima: se o personagem ou o chat forem ativados, ela volta à frente
         self.installEventFilter(self)
         self.chat.installEventFilter(self)
@@ -143,24 +143,20 @@ class Interface(QWidget):
         self.config.set("chat_position", [self.chat.x(), self.chat.y()])
 
     def place_settings(self) -> None:
-        """Põe as configurações na última posição salva ou no centro da tela."""
-        saved: list[int] | None = self.config.get("settings_position")
-        if saved:
-            self.settings.move(self.clamp_to_screen(self.settings, QPoint(*saved)))
-            return
-        screen: QRect = QApplication.primaryScreen().availableGeometry()
-        self.settings.move(screen.center() - QPoint(self.settings.width() // 2, self.settings.height() // 2))
+        """Põe as configurações no centro da tela onde o personagem está."""
+        # Sempre no centro: a janela é grande, e uma posição antiga a deixaria torta ou cortada
+        screen: QRect = self._screen_area()
+        center: QPoint = screen.center() - QPoint(self.settings.width() // 2, self.settings.height() // 2)
+        self.settings.move(self.clamp_to_screen(self.settings, center))
 
-    def save_settings_position(self) -> None:
-        """Salva a posição das configurações no fim do arraste."""
+    def end_settings_drag(self) -> None:
+        """Fim do arraste das configurações (a posição não é salva: ela sempre abre no centro)."""
         self._settings_drag_target = None
-        self.config.set("settings_position", [self.settings.x(), self.settings.y()])
 
     def reset_position(self) -> None:
         """Devolve o personagem e o chat para os cantos padrão e as configurações para o centro."""
         self.config.unset("position")
         self.config.unset("chat_position")
-        self.config.unset("settings_position")
         self.move_to_corner()
         self.place_chat()
         self.place_settings()
