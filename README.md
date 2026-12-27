@@ -80,12 +80,17 @@ Todas as telas estão em [Telas](#telas).
 | **Ferramentas** ([`src/agent/tools/`](src/agent/tools)) | psutil (bateria, disco, processos), pycaw (volume), PowerShell `Get-StartApps` (aplicativos), aiohttp + Open-Meteo (clima) |
 | **Linguagem** | Python 3.13 |
 
+Para contribuir (padrões de código, comandos, como testar e padrão de commit), leia o [AGENTS.md](AGENTS.md).
+
 A interface só exibe. Todas as decisões (conversar com o agente, falar, ouvir, interromper, filtrar o eco) ficam no `AssistantService`, que não usa Qt e pode ser reaproveitado em outra interface.
 
 ```
 .
 ├── main.py              # ponto de entrada da versão desktop
 ├── assets/              # imagem estática e animações do personagem
+├── scripts/             # check_style.py: confere o padrão do código
+├── docs/telas/          # capturas usadas neste README
+├── AGENTS.md            # instruções para quem for mexer no código (CLAUDE.md importa este)
 └── src/
     ├── config.py        # padrões e leitura/gravação do settings.json
     ├── agent/           # o agente (Bob), a personalidade (instructions.md) e as ferramentas
