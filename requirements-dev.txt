@@ -1,0 +1,3 @@
+# Ferramentas de desenvolvimento (o app não precisa delas)
+-r requirements.txt
+mypy==2.5.0
