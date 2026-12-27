@@ -118,8 +118,8 @@ O Bob precisa de internet para responder (Groq), para falar (edge-tts) e para o 
 ## Como rodar
 
 ```powershell
-git clone https://github.com/AntonioNeto18/Pingo.git
-cd Pingo
+git clone https://github.com/AntonioNeto18/Bob.git
+cd Bob
 
 python -m venv venv
 .\venv\Scripts\Activate.ps1

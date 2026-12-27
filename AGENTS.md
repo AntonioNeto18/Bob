@@ -9,7 +9,7 @@ O Bob é um assistente de área de trabalho para **Windows**: um personagem anim
 - conversa por voz, com interrupção, filtro de eco e palavras de ativação;
 - usa um agente de IA com ferramentas: hora, volume, bateria, disco, abrir e fechar apps, clima.
 
-Tudo em português do Brasil. O repositório no GitHub ainda se chama `Pingo`, o nome antigo.
+Tudo em português do Brasil. O repositório é [AntonioNeto18/Bob](https://github.com/AntonioNeto18/Bob). O projeto já se chamou **Pingo**; o endereço antigo do GitHub redireciona para o novo.
 
 ## Stack
 
@@ -137,7 +137,7 @@ O repositório ainda não tem uma pasta de testes. Teste cada mudança com scrip
 - **Pull request só quando o usuário pedir.**
   1. Trabalhe numa branch `tipo/descricao` (ex.: `feat/realtime-stt`), criada a partir do `main`.
   2. Envie a branch e abra o PR em português, com o resumo do que mudou e de como foi testado.
-  3. O `gh` não está instalado nesta máquina. Sem ele, envie a branch e passe o link `https://github.com/AntonioNeto18/Pingo/compare/<branch>` para o usuário abrir o PR.
+  3. O `gh` não está instalado nesta máquina. Sem ele, envie a branch e passe o link `https://github.com/AntonioNeto18/Bob/compare/<branch>` para o usuário abrir o PR.
   4. Nunca faça o merge do PR.
 
 ## Documentação
