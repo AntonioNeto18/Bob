@@ -18,7 +18,7 @@ Tudo em português do Brasil. O repositório é [AntonioNeto18/Bob](https://gith
 | Linguagem | Python **3.13+** (usa genéricos do PEP 695 e `audioop-lts`) |
 | Interface | PySide6 (Qt 6), animações em WebP animado |
 | Agente | OpenAI Agents SDK com modelos do **Groq** (API compatível com a da OpenAI), memória em SQLite |
-| Fala | edge-tts (vozes neurais da Microsoft), miniaudio para decodificar, PyAudio para tocar |
+| Fala | RealtimeTTS com motores próprios: Kokoro no PC (`kokoro-onnx`, modelo int8 na CPU) e edge-tts (vozes da Microsoft, MP3 decodificado pelo miniaudio) como alternativa |
 | Escuta | RealtimeSTT + faster-whisper no PC (GPU via `nvidia-cublas-cu12`/`nvidia-cudnn-cu12`), Google pelo SpeechRecognition como alternativa |
 | Windows | pycaw (volume), psutil (processos, bateria, disco), PowerShell `Get-StartApps` (Menu Iniciar) |
 | Clima | Open-Meteo e localização por IP, com aiohttp e o certificado do `certifi` |
@@ -35,7 +35,9 @@ main.py → src/desktop (só exibe, PySide6) → src/assistant (decide, sem Qt) 
 - **Uma thread para as decisões.** O serviço roda tudo num loop asyncio na thread `assistant`. Qualquer coisa que venha de outra thread (microfone, fala, timers) entra com `self._call(func, *args)`, nunca mexendo no estado direto.
 - **Avisos por listener, tela por sinais.** O serviço avisa pelo `AssistantListener`. O `ServiceBridge` ([src/desktop/service_bridge.py](src/desktop/service_bridge.py)) transforma cada aviso num `Signal`, que chega na thread do Qt. Aviso novo = método no `AssistantListener` + sinal e `on_...` no `ServiceBridge` + conexão em `Interface.load_connections`.
 - **Configuração num lugar só.** `DEFAULTS` em [src/config.py](src/config.py); o `settings.json` do usuário (fora do Git) só guarda o que mudou. Posições de janela ficam em `WINDOW_STATE_KEYS` e sobrevivem ao "Restaurar padrão".
-- **Motores trocáveis por `Protocol`.** A escuta segue `SpeechToText` ([src/voice/speech_to_text.py](src/voice/speech_to_text.py)). Motor novo implementa o mesmo formato e entra em `AssistantService._make_stt`.
+- **Motores trocáveis por `Protocol`.**
+  - A escuta segue `SpeechToText` ([src/voice/speech_to_text.py](src/voice/speech_to_text.py)); motor novo entra em `AssistantService._make_stt`.
+  - A fala segue `TextToSpeech` ([src/voice/text_to_speech.py](src/voice/text_to_speech.py)). Uma voz nova costuma ser só um motor do RealtimeTTS em [src/voice/tts_engines.py](src/voice/tts_engines.py) que entrega PCM 16 bits; ele entra em `AssistantService._make_tts`.
 
 ## Comandos
 
@@ -101,14 +103,19 @@ O repositório ainda não tem uma pasta de testes. Teste cada mudança com scrip
 - **Config isolada:** use `Config(<arquivo temporário>)` ou troque o padrão com `cfg.Config.__init__.__defaults__ = (TMP,)`. Nunca use o `settings.json` real.
 - **Serviço sem hardware:** troque as dependências no módulo antes de criar o serviço:
   - `svc.Bob` por um agente falso (`async def chat`);
-  - `svc.TextToSpeech` por uma voz falsa que chama `on_start`/`on_level`;
+  - `svc.RealtimeTextToSpeech` por uma voz falsa (recebe o motor; tem `name`, `load`, `speak`, `stop`, `shutdown`) que chama `on_start`/`on_level`;
+  - `svc.kokoro_model_ready` por uma função que devolve `True`, para não aparecer o aviso de download;
   - `svc.GoogleSpeechToText` e `svc.RealtimeSpeechToText` por motores falsos;
   - `svc.find_microphone` por uma função que devolve um índice.
   - Depois chame os callbacks à mão e espere os efeitos com um laço de espera curto, porque tudo passa pela thread do serviço.
 - **Escuta real sem microfone:**
-  - gere um WAV com `TextToSpeech(...).synthesize(texto)`, que não toca nada;
-  - crie `RealtimeSpeechToText(use_microphone=False)`, chame `start(...)` e entregue o áudio com `feed_audio(pcm, 16000)` no ritmo real;
+  - gere um WAV com `RealtimeTextToSpeech(KokoroEngine()).synthesize(texto)`, que não toca nada;
+  - crie `RealtimeSpeechToText(use_microphone=False)`, chame `start(...)` e entregue o áudio (24 kHz) com `feed_audio(pcm, 24000)` no ritmo real;
   - isso testa o VAD, o texto parcial e a frase final de verdade, na GPU.
+- **Fala sem tocar nada:**
+  - para testar o `RealtimeTextToSpeech` (boca, cancelamento, erros), use um motor falso: um `BaseEngine` que põe uma senoide na `self.queue` em pedaços, no ritmo real;
+  - force o RealtimeTTS a ficar mudo trocando `TextToAudioStream.__init__` por um que passa `muted=True`. Mudo, ele não abre o alto-falante e não segura o ritmo, por isso o motor falso precisa entregar no ritmo real;
+  - `synthesize(texto)` gera o áudio de verdade, com o Kokoro ou o Edge, e também não toca nada.
 - **O que conferir sempre:** os dois verificadores, o caminho feliz, os erros (sem internet, sem microfone, modelo que não carrega) e as condições de corrida (ligar e desligar no meio de uma carga, eco que chega atrasado).
 
 ## Segurança e privacidade

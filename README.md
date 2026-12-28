@@ -24,7 +24,8 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
   - abrir e fechar qualquer aplicativo do Menu Iniciar, inclusive os da Microsoft Store, e dizer se um app está aberto. Ele pede para o app fechar como se você clicasse no X, só força se você pedir e nunca fecha processos do Windows;
   - clima de agora e previsão de até 6 dias de qualquer cidade, pelo [Open-Meteo](https://open-meteo.com). Sem cidade, usa a do config ou descobre onde o PC está pelo IP.
 - **Voz:**
-  - ouve pelo microfone o tempo todo, sem palavra de ativação, e fala as respostas com uma voz neural da Microsoft (edge-tts);
+  - ouve pelo microfone o tempo todo, sem palavra de ativação, e fala as respostas em voz alta;
+  - a fala sai pelo [RealtimeTTS](https://github.com/KoljaB/RealtimeTTS) com a voz [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) gerada no próprio PC, sem internet: a primeira frase já toca enquanto as outras são geradas (~1,5 s até o som começar, na CPU). As vozes neurais da Microsoft (edge-tts) continuam como opção e são usadas sozinhas se o Kokoro não carregar;
   - a escuta usa o Whisper no próprio PC, pelo [RealtimeSTT](https://github.com/KoljaB/RealtimeSTT): o áudio não sai do computador e, enquanto você fala, o chat já vai mostrando o que ele entendeu. Com placa NVIDIA, a frase fica pronta em ~0,3 s; sem ela, roda na CPU (~3 s). O reconhecedor do Google continua como opção e é usado sozinho se o Whisper não carregar;
   - dá para escolher o microfone nas configurações;
   - a boca acompanha o volume da voz quadro a quadro;
@@ -76,7 +77,7 @@ Todas as telas estão em [Telas](#telas).
 |---|---|
 | **Interface** ([`src/desktop/`](src/desktop)) | PySide6 (Qt 6), animações em WebP |
 | **Agente** ([`src/agent/`](src/agent)) | OpenAI Agents SDK, Groq (API compatível com a da OpenAI), memória em SQLite |
-| **Voz** ([`src/voice/`](src/voice)) | edge-tts (fala), RealtimeSTT + faster-whisper (escuta no PC, com CUDA 12 pelos pacotes `nvidia-cublas-cu12` e `nvidia-cudnn-cu12`), SpeechRecognition com o reconhecedor do Google (escuta alternativa), PyAudio e miniaudio (áudio) |
+| **Voz** ([`src/voice/`](src/voice)) | RealtimeTTS com kokoro-onnx (fala no PC) ou edge-tts (fala pela internet), RealtimeSTT + faster-whisper (escuta no PC, com CUDA 12 pelos pacotes `nvidia-cublas-cu12` e `nvidia-cudnn-cu12`), SpeechRecognition com o reconhecedor do Google (escuta alternativa), PyAudio e miniaudio (áudio) |
 | **Ferramentas** ([`src/agent/tools/`](src/agent/tools)) | psutil (bateria, disco, processos), pycaw (volume), PowerShell `Get-StartApps` (aplicativos), aiohttp + Open-Meteo (clima) |
 | **Linguagem** | Python 3.13 |
 
@@ -113,7 +114,7 @@ A interface só exibe. Todas as decisões (conversar com o agente, falar, ouvir,
 |---|---|---|
 | [Groq](https://console.groq.com/keys) (tem plano gratuito) | `GROQ_API_KEY` | O Bob abre, mas toda pergunta recebe "Ops, não consegui pensar agora 😵". O chat pelo terminal nem inicia |
 
-O Bob precisa de internet para responder (Groq), para falar (edge-tts) e para o clima (Open-Meteo). Para ouvir, só se você escolher o reconhecedor do Google: com o Whisper, a escuta funciona sem internet depois que o modelo foi baixado.
+O Bob precisa de internet para responder (Groq) e para o clima (Open-Meteo). Para falar e ouvir, só se você escolher o Edge e o Google: com o Kokoro e o Whisper, a voz e a escuta funcionam sem internet depois que os modelos foram baixados.
 
 ## Como rodar
 
@@ -135,6 +136,8 @@ O Bob aparece no canto inferior direito da tela. Clique nele para abrir o chat e
 
 A voz começa **desligada**. Para ele ouvir e falar, ligue **Ouvir** e **Falar respostas** no menu do botão direito; a escolha fica salva.
 
+> **Na primeira vez que o Bob abrir**, o Kokoro baixa a voz (~120 MB) para `%USERPROFILE%\.cache\bob\kokoro`, e um balão avisa. Enquanto isso, ele responde no chat; a primeira resposta falada espera o download terminar.
+>
 > **Na primeira vez que ligar o Ouvir**, o Whisper baixa os modelos `small` e `tiny` (~540 MB juntos) para `%USERPROFILE%\.cache\huggingface`. Depois disso, ligar a escuta leva ~10 s, porque os modelos são carregados e aquecidos numa thread à parte; o Bob continua respondendo no chat enquanto isso.
 
 ### Chat pelo terminal
@@ -169,6 +172,7 @@ Digite `sair`, `exit` ou `quit` (ou Ctrl+C) para encerrar. A memória é a mesma
 - É só falar, sem palavra de ativação. Cada frase termina depois de 0,8 s de silêncio (com o Google, o tempo máximo de uma frase é 15 s).
 - Enquanto você fala, o chat mostra uma bolha tracejada com o que ele está entendendo, que vai se corrigindo e dá lugar à mensagem quando a frase termina. Durante a fala do Bob ela não aparece (seria o eco dele), a menos que você comece com uma palavra de ativação. Desligue em `stt_partial`.
 - Se o Whisper não carregar (falta de memória, modelo que não baixou), ele avisa no balão e passa a ouvir pelo Google até você reabrir o app ou mudar a escuta nas configurações.
+- Do mesmo jeito, se a voz do Kokoro não carregar (sem internet no primeiro download, por exemplo), ele avisa e fala pelo Edge até você reabrir o app ou mudar a voz.
 - Para interromper a resposta, fale por cima ou diga "para", "chega", "silêncio" ou "Bob, para". Os comandos de parar só calam o Bob; uma frase nova vira uma pergunta nova.
 - Se ele estiver falando alto e não te ouvir, comece com "Bob", "Ei Bob", "Oi Bob", "Ok Bob", "Olá Bob", "Fala Bob" ou "E aí Bob". Enquanto ele fala, só "Bob" faz ele parar e esperar o seu pedido.
 - Durante a fala e até 3 s depois dela, frases muito parecidas com o que ele disse são tratadas como eco e ignoradas. Com fones de ouvido isso não é necessário: desligue `echo_filter`.
@@ -192,7 +196,7 @@ O `.env` não vai para o Git.
 As preferências ficam em `settings.json`, na raiz do projeto. Ele é criado na primeira vez que algo é salvo (ao arrastar o Bob ou mudar uma opção) e não vai para o Git. Todas as chaves são opcionais; o que faltar usa o padrão abaixo.
 
 O jeito mais fácil de mudar é pela janela de **Configurações** (engrenagem do chat ou menu do botão direito):
-- **Aplicar** fica habilitado quando há mudanças. Ele confere os campos (nome, modelo e endereço da API não podem ficar vazios, e os arquivos e pastas precisam existir), grava o `settings.json`, fecha a janela e já passa a valer, sem reiniciar. Se algum campo estiver errado, a janela continua aberta mostrando o problema. A fala em andamento é interrompida, porque a voz é recriada.
+- **Aplicar** fica habilitado quando há mudanças. Ele confere os campos (nome, modelo e endereço da API não podem ficar vazios, e os arquivos e pastas precisam existir), grava o `settings.json`, fecha a janela e já passa a valer, sem reiniciar. Se algum campo estiver errado, a janela continua aberta mostrando o problema. Se você mudou algo da voz, a fala em andamento é interrompida, porque a voz é recriada; mudar outras opções não corta a fala.
 - **Restaurar padrão** pede confirmação e volta tudo aos valores abaixo. As posições das janelas são mantidas.
 - Fechar no X com mudanças não aplicadas pergunta se você quer **Salvar**, **Descartar** ou **Cancelar**.
 
@@ -224,9 +228,11 @@ Se editar o arquivo à mão, feche e abra o Bob depois.
 | `stt_model` | `"small"` | Modelo do Whisper: `tiny`, `base`, `small`, `medium` ou `large-v3-turbo`. Maior entende melhor, mas pesa mais e baixa mais na primeira vez |
 | `microphone` | `""` | Nome do microfone, como aparece nas configurações. Vazio usa o padrão do Windows. Se ele for desconectado, usa o padrão |
 | `stt_partial` | `true` | Mostrar no chat o que você está falando antes de terminar a frase (só com o Whisper) |
-| `tts_voice` | `"pt-BR-AntonioNeural"` | Voz do Bob. A lista sai de `edge-tts --list-voices` |
-| `tts_rate` | `"+20%"` | Velocidade da fala: `"+20%"` mais rápida, `"-10%"` mais lenta |
-| `tts_pitch` | `"+15Hz"` | Tom da voz: `"+10Hz"` mais agudo, `"-10Hz"` mais grave |
+| `tts_engine` | `"kokoro"` | Motor da fala: `"kokoro"` (voz gerada no PC) ou `"edge"` (vozes da Microsoft pela internet) |
+| `kokoro_voice` | `"pm_alex"` | Voz do Kokoro: `pm_alex` ou `pm_santa` (masculinas), `pf_dora` (feminina) |
+| `tts_voice` | `"pt-BR-AntonioNeural"` | Voz do Edge. A lista sai de `edge-tts --list-voices` |
+| `tts_rate` | `"+20%"` | Velocidade da fala, nos dois motores: `"+20%"` mais rápida, `"-10%"` mais lenta |
+| `tts_pitch` | `"+15Hz"` | Tom da voz, só no Edge: `"+10Hz"` mais agudo, `"-10Hz"` mais grave |
 | `echo_filter` | `true` | Ignorar a voz do próprio Bob captada pelo microfone. Desligue se usar fones |
 | `wake_words` | `["Bob", "Ei Bob", ...]` | Palavras de ativação. Acrescente variações se o reconhecedor costuma entender o nome de outro jeito |
 | **Ferramentas** | | |

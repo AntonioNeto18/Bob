@@ -12,8 +12,10 @@ from src.voice.interruption import is_stop_command, looks_like_echo, strip_wake_
 from src.voice.lip_sync import MouthFollower
 from src.voice.microphones import find_microphone
 from src.voice.realtime_speech_to_text import RealtimeSpeechToText
+from src.voice.realtime_text_to_speech import RealtimeTextToSpeech
 from src.voice.speech_to_text import GoogleSpeechToText, SpeechToText
 from src.voice.text_to_speech import TextToSpeech
+from src.voice.tts_engines import EdgePcmEngine, KokoroEngine, kokoro_model_ready, rate_to_speed
 
 
 class AssistantListener:
@@ -62,6 +64,10 @@ class AssistantService:
     MIC_ERROR: str = "Não consegui usar o microfone 🎤"
     STT_FALLBACK: str = "Não consegui carregar o Whisper, então vou te ouvir pelo Google por enquanto 🎧"
     STT_KEYS: tuple[str, ...] = ("speech_language", "stt_engine", "stt_model", "microphone")  # mudou: recria a escuta
+    TTS_FALLBACK: str = "Não consegui carregar a voz do PC, então vou falar pela internet por enquanto 🔊"
+    TTS_DOWNLOADING: str = "Baixando a minha voz (~120 MB), só na primeira vez ⏳"
+    TTS_KEYS: tuple[str, ...] = ("tts_engine", "kokoro_voice", "tts_voice", "tts_rate", "tts_pitch")  # mudou: recria a voz
+    TTS_SWAP_WAIT_S: float = 2.0  # quanto a thread de fala espera o serviço trocar a voz que não carregou
 
     def __init__(self, config: Config, listener: AssistantListener) -> None:
         """Prepara o serviço (threads, voz e escuta), sem começar nada ainda."""
@@ -88,6 +94,7 @@ class AssistantService:
         self._stt: SpeechToText = self._make_stt()
         self._stt_settings: tuple[Any, ...] = self._current_stt_settings()  # com o que a escuta foi criada
         self._tts: TextToSpeech = self._make_tts()
+        self._tts_settings: tuple[Any, ...] = self._current_tts_settings()  # com o que a voz foi criada
 
     # --- API pública (pode ser chamada de qualquer thread) -----------------
 
@@ -95,6 +102,7 @@ class AssistantService:
         """Sobe a thread do serviço e religa a escuta se ela estava ligada."""
         self._thread.start()
         self._call(self._touch)  # começa a contar o tempo para dormir
+        self._call(self._load_tts)  # o Kokoro leva alguns segundos: carrega antes da primeira resposta
         if self.listening_enabled:  # continua de onde parou na última vez
             self._call(self._start_listening)
 
@@ -147,6 +155,7 @@ class AssistantService:
         self._closed = True
         self._stt.stop()
         self._cancel_speech()
+        self._tts.shutdown()  # antes de esperar a thread de fala: cancela um download do Kokoro
         self._speech.shutdown(wait=True, cancel_futures=True)
         if self._thread.is_alive():
             try:
@@ -277,18 +286,69 @@ class AssistantService:
         if not enabled:
             self._stop_speech()  # para no meio da frase
 
-    def _make_tts(self) -> TextToSpeech:
-        """Cria a voz com o que está na configuração."""
-        return TextToSpeech(
+    def _make_tts(self, engine: str | None = None) -> TextToSpeech:
+        """Cria a voz com o motor pedido ou o da configuração (ainda sem carregar)."""
+        engine = engine or self._config.get("tts_engine", "kokoro")
+        rate: str = self._config.get("tts_rate", "+20%")
+        if engine == "kokoro":
+            return RealtimeTextToSpeech(KokoroEngine(
+                voice=self._config.get("kokoro_voice", "pm_alex"),
+                speed=rate_to_speed(rate),
+            ))
+        return RealtimeTextToSpeech(EdgePcmEngine(
             voice=self._config.get("tts_voice", "pt-BR-AntonioNeural"),
-            rate=self._config.get("tts_rate", "+20%"),
+            rate=rate,
             pitch=self._config.get("tts_pitch", "+15Hz"),
-        )
+        ))
+
+    def _current_tts_settings(self) -> tuple[Any, ...]:
+        """As configurações que, se mudarem, exigem recriar a voz."""
+        return tuple(self._config.get(key) for key in self.TTS_KEYS)
+
+    def _load_tts(self) -> None:
+        """Manda carregar a voz atual na thread de fala, antes de qualquer fala que vier depois."""
+        tts: TextToSpeech = self._tts
+        if tts.name == "kokoro" and not kokoro_model_ready():
+            self._listener.on_notice(self.TTS_DOWNLOADING)
+        self._speech.submit(self._load_tts_now, tts)
+
+    def _load_tts_now(self, tts: TextToSpeech) -> None:
+        """Carrega a voz (roda na thread de fala) e, se falhar, pede ao serviço para trocá-la."""
+        try:
+            tts.load()
+        except Exception as e:
+            if self._closed:
+                return  # fechando o app (ex.: download cancelado)
+            swapped: threading.Event = threading.Event()
+            self._call(self._on_tts_failed, tts, f"{type(e).__name__}: {e}", swapped)
+            # Segura a thread de fala até a troca: a resposta que espera na fila já sai pela voz nova
+            swapped.wait(self.TTS_SWAP_WAIT_S)
+
+    def _on_tts_failed(self, tts: TextToSpeech, message: str, swapped: threading.Event) -> None:
+        """A voz não carregou: se era o Kokoro, fala pelo Edge nesta sessão; senão, só registra."""
+        try:
+            if tts is not self._tts:
+                print(f"[voz] {message}")
+                return  # já foi trocada: a falha não importa mais
+            if tts.name == "kokoro":
+                print(f"[voz] O Kokoro não carregou: {message}")
+                self._tts = self._make_tts("edge")
+                self._listener.on_notice(self.TTS_FALLBACK)
+                self._load_tts()
+                return
+            print(f"[voz] {message}")
+        finally:
+            swapped.set()
 
     def _reload_settings(self) -> None:
         """Recria a voz, o microfone e o agente que foram montados com as configurações antigas."""
-        self._stop_speech()  # a fala atual era da voz antiga
-        self._tts = self._make_tts()
+        if self._tts_settings != self._current_tts_settings():  # recarregar o Kokoro custa segundos
+            self._stop_speech()  # a fala atual era da voz antiga
+            old: TextToSpeech = self._tts
+            self._speech.submit(old.shutdown)  # depois da fala que está terminando
+            self._tts = self._make_tts()
+            self._tts_settings = self._current_tts_settings()
+            self._load_tts()
         self._bob = None  # recriado na próxima pergunta, com o modelo, a instrução e a memória novos
         if self._stt_settings != self._current_stt_settings():
             self._stt.stop()
