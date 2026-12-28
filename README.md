@@ -38,8 +38,7 @@ O Bob é uma gotinha azul que fica no canto da tela do Windows, por cima das out
 - **Também pelo terminal:** o mesmo agente, com as mesmas ferramentas e a mesma memória, roda num chat de linha de comando.
 
 <p align="center">
-  <img src="docs/telas/falando.png" alt="Bob respondendo num balão de fala" width="220" />
-  <img src="docs/telas/chat-conversa.png" alt="Janela de chat com uma conversa" width="260" />
+  <img src="docs/telas/na-tela.jpg" alt="Bob no canto da área de trabalho respondendo num balão, com o chat aberto ao lado" width="900" />
 </p>
 
 Todas as telas estão em [Telas](#telas).
@@ -54,6 +53,12 @@ Todas as telas estão em [Telas](#telas).
 | Parado | Pensando | Respondendo | Dormindo |
 |:---:|:---:|:---:|:---:|
 | <img src="docs/telas/parado.png" alt="Bob parado" width="180" /> | <img src="docs/telas/pensando.png" alt="Bob pensando, com o balão de reticências" width="180" /> | <img src="docs/telas/falando.png" alt="Bob respondendo num balão de fala" width="180" /> | <img src="docs/telas/dormindo.png" alt="Bob dormindo, de olhos fechados e com Z flutuando" width="180" /> |
+
+**Na área de trabalho**, sem moldura e com o fundo transparente, por cima do papel de parede:
+
+| Parado | Dormindo |
+|:---:|:---:|
+| <img src="docs/telas/canto-parado.jpg" alt="Bob parado no canto da tela, por cima do papel de parede" width="260" /> | <img src="docs/telas/canto-dormindo.jpg" alt="Bob dormindo no canto da tela, por cima do papel de parede" width="260" /> |
 
 ### Chat
 
