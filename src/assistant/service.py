@@ -12,8 +12,10 @@ from src.voice.interruption import is_stop_command, looks_like_echo, strip_wake_
 from src.voice.lip_sync import MouthFollower
 from src.voice.microphones import find_microphone
 from src.voice.realtime_speech_to_text import RealtimeSpeechToText
+from src.voice.realtime_text_to_speech import RealtimeTextToSpeech
 from src.voice.speech_to_text import GoogleSpeechToText, SpeechToText
 from src.voice.text_to_speech import TextToSpeech
+from src.voice.tts_engines import EdgePcmEngine
 
 
 class AssistantListener:
@@ -148,6 +150,7 @@ class AssistantService:
         self._stt.stop()
         self._cancel_speech()
         self._speech.shutdown(wait=True, cancel_futures=True)
+        self._tts.shutdown()
         if self._thread.is_alive():
             try:
                 asyncio.run_coroutine_threadsafe(self._finish_tasks(), self._loop).result(timeout)
@@ -279,11 +282,11 @@ class AssistantService:
 
     def _make_tts(self) -> TextToSpeech:
         """Cria a voz com o que está na configuração."""
-        return TextToSpeech(
+        return RealtimeTextToSpeech(EdgePcmEngine(
             voice=self._config.get("tts_voice", "pt-BR-AntonioNeural"),
             rate=self._config.get("tts_rate", "+20%"),
             pitch=self._config.get("tts_pitch", "+15Hz"),
-        )
+        ))
 
     def _reload_settings(self) -> None:
         """Recria a voz, o microfone e o agente que foram montados com as configurações antigas."""
