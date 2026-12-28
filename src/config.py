@@ -32,9 +32,11 @@ DEFAULTS: dict[str, Any] = {
     "stt_model": "small",                             # modelo do Whisper: tiny, base, small, medium, large-v3-turbo
     "microphone": "",                                 # nome do microfone ("" = o padrão do Windows)
     "stt_partial": True,                              # mostra no chat o que você está falando, antes de terminar
-    "tts_voice": "pt-BR-AntonioNeural",               # voz do Bob (edge-tts --list-voices)
+    "tts_engine": "kokoro",                           # fala: "kokoro" (voz no PC) ou "edge" (pela internet)
+    "kokoro_voice": "pm_alex",                        # voz do Kokoro: pm_alex, pm_santa ou pf_dora
+    "tts_voice": "pt-BR-AntonioNeural",               # voz do Edge (edge-tts --list-voices)
     "tts_rate": "+20%",                               # velocidade: "+20%" mais rápido, "-10%" mais devagar
-    "tts_pitch": "+15Hz",                             # tom: "+10Hz" mais agudo, "-10Hz" mais grave
+    "tts_pitch": "+15Hz",                             # tom (só no Edge): "+10Hz" mais agudo, "-10Hz" mais grave
     "listen_enabled": False,                          # menu "Ouvir"
     "speak_enabled": False,                           # menu "Falar respostas"
     "echo_filter": True,                              # ignora a própria voz captada pelo microfone (desligue se usar fones)

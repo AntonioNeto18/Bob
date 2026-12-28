@@ -4,8 +4,8 @@
 import asyncio
 import os
 import re
-import shutil
 import ssl
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -36,8 +36,14 @@ def rate_to_speed(rate: str) -> float:
     return min(max(1 + int(match.group(1)) / 100, 0.5), 2.0)
 
 
-def ensure_kokoro_model(folder: Path = KOKORO_DIR) -> tuple[Path, Path]:
+def kokoro_model_ready(folder: Path = KOKORO_DIR) -> bool:
+    """Diz se os arquivos do Kokoro já foram baixados."""
+    return all((folder / name).exists() for name in KOKORO_FILES)
+
+
+def ensure_kokoro_model(folder: Path = KOKORO_DIR, cancel: threading.Event | None = None) -> tuple[Path, Path]:
     """Baixa os arquivos do Kokoro que faltarem (~120 MB na primeira vez) e devolve os caminhos."""
+    # cancel: fechar o app no meio do download não precisa esperar ele terminar
     folder.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     for name in KOKORO_FILES:
@@ -48,7 +54,10 @@ def ensure_kokoro_model(folder: Path = KOKORO_DIR) -> tuple[Path, Path]:
             # Baixa num .part e só renomeia no fim: um download interrompido não vira um modelo quebrado
             with urllib.request.urlopen(KOKORO_RELEASE + name, context=SSL_CONTEXT, timeout=30) as response, \
                     open(partial, "wb") as file:
-                shutil.copyfileobj(response, file)
+                while block := response.read(1 << 20):
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError("download do Kokoro cancelado")
+                    file.write(block)
             os.replace(partial, path)
         paths.append(path)
     return paths[0], paths[1]
@@ -63,6 +72,7 @@ class KokoroEngine(BaseEngine):
         self.speed: float = speed
         self.error: str = ""  # último erro de síntese: o RealtimeTTS só registra no log
         self._kokoro: Any = None
+        self._closing: threading.Event = threading.Event()
 
     def post_init(self) -> None:
         """Dá nome ao motor (o RealtimeTTS chama logo depois de criar)."""
@@ -74,11 +84,16 @@ class KokoroEngine(BaseEngine):
 
         model: Path
         voices: Path
-        model, voices = ensure_kokoro_model()
+        model, voices = ensure_kokoro_model(cancel=self._closing)
         kokoro: Any = Kokoro(str(model), str(voices))
         if self.voice not in kokoro.get_voices():
             raise ValueError(f"A voz {self.voice!r} não existe no Kokoro")
         self._kokoro = kokoro
+
+    def shutdown(self) -> None:
+        """Cancela um download em andamento e solta o modelo."""
+        self._closing.set()
+        self._kokoro = None
 
     def get_stream_info(self) -> tuple[int, int, int]:
         """Formato do áudio que este motor entrega: PCM 16 bits, mono, 24 kHz."""

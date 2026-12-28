@@ -113,8 +113,7 @@ class RealtimeTextToSpeech:
     def shutdown(self) -> None:
         """Para a fala e libera o motor."""
         self.stop()
-        if self._stream is not None:
-            self.engine.shutdown()
+        self.engine.shutdown()
 
     # --- Interno -------------------------------------------------------------
 
