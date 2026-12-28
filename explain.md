@@ -86,12 +86,13 @@ Rodado com `python -m src.cli.main` (o `-m` faz o Python tratar a raiz do projet
 |---|---|---|
 | principal (Qt) | `QApplication` | toda a interface: desenhar, mouse, balões |
 | `assistant` | `AssistantService` | o loop asyncio: **todas as decisões** e o agente (`await bob.chat`) |
-| `speech` | `AssistantService` (`ThreadPoolExecutor` de 1) | `TextToSpeech.speak`, que bloqueia enquanto toca |
+| `speech` | `AssistantService` (`ThreadPoolExecutor` de 1) | primeiro carrega a voz (`load`, o Kokoro leva alguns segundos); depois `speak`, que bloqueia enquanto toca. O RealtimeTTS cria por dentro uma thread que gera as frases e outra que toca |
+| `tts-cancel` | `RealtimeTextToSpeech` | uma por fala: confere a cada 50 ms se a fala foi cancelada e para o RealtimeTTS |
 | `listen` | `RealtimeSpeechToText` | o laço `recorder.text()`: espera cada frase e entrega o texto. O RealtimeSTT cria por dentro mais threads (VAD, texto parcial) e um **processo** que lê o microfone |
 | escuta (Google) | `SpeechRecognition` (`listen_in_background`) | só com `stt_engine = "google"`: captura do microfone e envio ao Google |
 | `listen-start` | `AssistantService` | liga a escuta: carrega e aquece o Whisper (~10 s) ou calibra o microfone do Google (~0,5 s), depois some |
 | `listen-stop` | `RealtimeSpeechToText` | fecha o RealtimeSTT sem travar quem desligou. **Não é daemon**: ao sair do app, o Python espera ela fechar o processo do microfone |
-| `asyncio.to_thread` | o SDK do agente e o TTS | ferramentas síncronas do agente; escrita do áudio na placa de som |
+| `asyncio.to_thread` | o SDK do agente | ferramentas síncronas do agente |
 
 Por que tudo de decisão numa thread só? Porque o estado (`_state`, `_speech_pending`, `_playing`...) é alterado por eventos que chegam de várias threads (microfone, fala, agente). Em vez de usar travas (locks), cada evento é **agendado** na thread `assistant` com `_call(...)`, e lá eles rodam um de cada vez.
 
@@ -107,8 +108,8 @@ Chat (Enter ou ➤)
                                     └─ await bob.chat(text)   (Groq + ferramentas)
                                     └─ voz ligada: guarda em _speech_pending e manda _speak para a thread speech
 _speak (thread speech)
-  └─ TextToSpeech.speak(...)
-       ├─ baixa as frases em paralelo (~1 s)
+  └─ RealtimeTextToSpeech.speak(...)
+       ├─ o Kokoro gera a primeira frase (~1,5 s) e o RealtimeTTS já toca enquanto gera as outras
        ├─ on_start ─► _call(_on_speech_started) ─► estado SPEAKING + on_answer ─► Interface: tira "...", mostra resposta, liga a boca
        ├─ on_level (a cada ~43 ms) ─► MouthFollower ─► listener.on_mouth ─► Character.set_mouth
        └─ fim ─► _call(_on_speech_finished) ─► estado IDLE ─► Interface: boca desligada, animação parada
@@ -141,7 +142,7 @@ O chat também fecha pelo X do cabeçalho.
 
 ### 3.6 Encerramento
 
-"Sair" → `QApplication.quit` → sinal `aboutToQuit` → `service.shutdown()`: para o microfone, cancela a fala, espera a thread de fala, espera até 5 s uma resposta do agente em andamento, para o loop e o fecha.
+"Sair" → `QApplication.quit` → sinal `aboutToQuit` → `service.shutdown()`: para o microfone, cancela a fala, libera a voz (o que cancela um download do Kokoro em andamento), espera a thread de fala, espera até 5 s uma resposta do agente em andamento, para o loop e o fecha.
 
 ---
 
@@ -281,25 +282,53 @@ O motor padrão: o [RealtimeSTT](https://github.com/KoljaB/RealtimeSTT) cuida do
 - `find_microphone(name)`: o índice do PyAudio desse nome, ou `None` (vazio ou desconectado = o padrão). O config guarda o **nome**, porque o índice muda quando um aparelho é plugado ou tirado.
 - `_input_devices()`: só a API de áudio padrão do Windows, porque cada aparelho aparece uma vez por API (MME, DirectSound, WASAPI...). Também tira o "Microsoft Sound Mapper", que não é um aparelho.
 
-#### [text_to_speech.py](src/voice/text_to_speech.py): classe `TextToSpeech`
+#### [text_to_speech.py](src/voice/text_to_speech.py): `TextToSpeech` e as funções da fala
+
+**`TextToSpeech`** é um `Protocol`, como o `SpeechToText`: o que o serviço espera de uma voz. Tem `name`, `load()`, `speak(text, on_start, on_level, cancel)`, `stop()`, `synthesize(text)` e `shutdown()`.
 
 - `_EMOJI`: regex que tira emojis e símbolos (senão a voz leria "relógio despertador").
-- `split_sentences(text, min_chars=25)`: divide em frases em `.`, `!`, `?` e `…`. Frases com menos de 25 letras são juntadas à seguinte, porque cada pedaço é um pedido ao serviço (~1 s de custo fixo).
-- `__init__(voice, rate, pitch)`: a voz e os ajustes. `_stop` é o pedido de parada geral; `_cancel` é o que vale para a fala atual.
-- `speak(text, on_start, on_level, cancel)`: **bloqueia** até terminar.
-  - `cancel`: um `threading.Event` só desta fala. O serviço usa isso para cancelar uma fala que ainda está na fila, sem risco de um "pare" antigo cancelar a próxima. Sem `cancel` (uso simples, como num CLI), usa o `_stop` interno e o limpa antes.
-  - `asyncio.run(self._speak(...))`: o edge-tts é assíncrono, então cada fala roda o próprio loop.
-- `stop()`: pode ser chamado de qualquer thread.
-- `synthesize(text)`: só gera o áudio (PCM), sem tocar. Usado para gerar amostras.
+- `split_sentences(text, min_chars=25)`: divide em frases em `.`, `!`, `?` e `…`. Frases com menos de 25 letras são juntadas à seguinte, porque cada pedaço é gerado de uma vez (no Edge, cada pedido tem ~1 s de custo fixo).
 - `clean(text)`: tira emojis e espaços sobrando.
-- `_speak(sentences, on_start, on_level)`: **a parte do atraso baixo**.
-  - `tasks = [create_task(self._synthesize(s, limit)) ...]`: todas as frases começam a baixar juntas (no máximo 3 ao mesmo tempo, pelo `Semaphore`).
-  - Para cada frase, na ordem: espera o áudio dela (`_wait`), abre o alto-falante na primeira vez e chama `on_start` (é aí que a resposta aparece na tela), e toca com `asyncio.to_thread(self._play, ...)`. Tocar bloqueia, então vai para outra thread para as próximas frases continuarem baixando.
-  - `finally`: cancela downloads que sobraram, fecha o alto-falante e manda `on_level(0.0)` (boca fechada).
-- `_wait(task)`: espera em passos de 50 ms, para um `stop()` ter efeito mesmo enquanto o áudio ainda está baixando.
-- `_synthesize(text, limit)`: baixa o MP3 do edge-tts em pedaços e decodifica com `miniaudio` para PCM 16 bits, mono, 24 kHz.
-- `_play(stream, pcm, on_level)`: toca em pedaços de 1024 amostras (~43 ms), conferindo o cancelamento entre um e outro. Reporta o volume do pedaço **anterior**, porque quando `stream.write` volta, é o anterior que está saindo do alto-falante (isso deixa a boca mais sincronizada).
-- `_level(chunk)`: volume médio do pedaço, de 0 a 1.
+- `level(chunk)`: volume médio de um trecho de PCM 16 bits, de 0 a 1 (a boca).
+
+#### [realtime_text_to_speech.py](src/voice/realtime_text_to_speech.py): classe `RealtimeTextToSpeech`
+
+A voz que o serviço usa: o [RealtimeTTS](https://github.com/KoljaB/RealtimeTTS) com um dos motores de [tts_engines.py](src/voice/tts_engines.py). O RealtimeTTS gera uma frase por vez e já toca a primeira enquanto gera as outras.
+
+- `__init__(engine)`: só guarda o motor. `_stop` é o pedido de parada geral; `_cancel` é o que vale para a fala atual.
+- `name`: o nome do motor (`"kokoro"` ou `"edge"`). O serviço usa para decidir o plano B.
+- `load()`: carrega o motor e cria o `TextToAudioStream`. **Bloqueia** (o Kokoro baixa o modelo na primeira vez e leva alguns segundos para carregar). Erro sobe como exceção. Uma trava impede carregar duas vezes. Duas opções importam:
+  - `tokenizer="rule-based"`: o padrão (`nltk`) baixaria dados do NLTK pela internet na primeira fala;
+  - `frames_per_buffer=1024`: o som sai em pedaços de ~43 ms, o que dá para medir o volume e parar no meio.
+- `speak(text, on_start, on_level, cancel)`: **bloqueia** até terminar. Se `load()` ainda não rodou, carrega antes.
+  - `cancel`: um `threading.Event` só desta fala. O serviço usa isso para cancelar uma fala que ainda está na fila, sem risco de um "pare" antigo cancelar a próxima. Sem `cancel` (uso simples, como num CLI), usa o `_stop` interno e o limpa antes.
+  - `begin` (função interna): o RealtimeTTS avisa quando o primeiro pedaço vai sair, e aí chega o `on_start`, uma vez só (é quando a resposta aparece na tela).
+  - `chunk` (função interna): o RealtimeTTS chama logo depois de `stream.write`, e nessa hora é o pedaço **anterior** que está saindo do alto-falante. Por isso reporta o volume do anterior (isso deixa a boca mais sincronizada). No fim, `on_level(0.0)` fecha a boca.
+  - Se nenhum som saiu e o motor registrou um erro (ex.: sem internet no Edge), levanta `RuntimeError`. O RealtimeTTS só escreve o erro no log, então o motor guarda o erro em `error`.
+- `stop()`: pode ser chamado de qualquer thread.
+- `synthesize(text)`: só gera o áudio (PCM 16 bits, mono, 24 kHz), com o RealtimeTTS mudo. Usado nos testes e para gerar amostras.
+- `shutdown()`: para a fala e chama `engine.shutdown()` (no Kokoro, cancela um download em andamento).
+- `_play(text, on_start, on_chunk, cancel, muted)`: o `feed` e o `play` do RealtimeTTS.
+  - `tokenize_sentences=split_sentences`: as frases são divididas como antes.
+  - `minimum_first_fragment_length=25`: o RealtimeTTS solta a primeira parte já na primeira vírgula, para começar logo, mas não deixa ela ser só "Oi,".
+  - `watch` (função interna, thread `tts-cancel`): a cada 50 ms confere o `cancel` e chama `stream.stop()`, que para o som na hora.
+- `_stream_started()` / `_chunk_played(pcm)`: repassam os avisos do RealtimeTTS para a fala atual (o stream é criado uma vez só, e cada fala tem os próprios callbacks).
+
+#### [tts_engines.py](src/voice/tts_engines.py): motores `KokoroEngine` e `EdgePcmEngine`
+
+Motores do RealtimeTTS (`BaseEngine`): cada um transforma uma frase em PCM 16 bits mono 24 kHz e o põe na `queue` que o RealtimeTTS toca. Os motores que vêm no RealtimeTTS não servem: o Kokoro dele exige Python < 3.13, e o Edge dele entrega MP3 para o `mpv` (que o Windows não tem), sem volume por pedaço para a boca.
+
+- `rate_to_speed(rate)`: a velocidade do Edge ("+20%") vira a do Kokoro (1.2), entre 0,5 e 2. Um valor inválido vira 1.
+- `kokoro_model_ready()`: se os arquivos do Kokoro já estão em `%USERPROFILE%\.cache\bob\kokoro`. O serviço usa para avisar o download.
+- `ensure_kokoro_model(folder, cancel)`: baixa o que faltar da release `model-files-v1.0` do kokoro-onnx (`kokoro-v1.0.int8.onnx`, ~90 MB, e `voices-v1.0.bin`, ~28 MB). Usa o `certifi`, como a ferramenta de clima. Baixa num `.part` e só renomeia no fim, para um download interrompido não virar um modelo quebrado. Confere o `cancel` a cada 1 MB.
+  - **Por que o int8, e não o fp32?** Medido na CPU: o int8 gera ~5,5 vezes mais rápido que o tempo real e começa a falar em ~1,5 s; o fp32 gera só no tempo real e leva ~2,6 s para começar. Aos ouvidos, a voz é a mesma.
+- **`KokoroEngine(voice, speed)`**: a voz no próprio PC, pelo `kokoro-onnx` (onnxruntime na CPU, com o espeak-ng embutido para a pronúncia).
+  - `post_init()`: o RealtimeTTS chama `BaseEngine.__init__` **depois** do `__init__` da subclasse (pela metaclasse) e então `post_init`. Por isso o `engine_name` é definido aqui.
+  - `load()`: baixa o modelo se precisar, carrega e confere se a voz existe (`pm_alex`, `pm_santa`, `pf_dora` em pt-BR).
+  - `synthesize(text)`: `create(text, voice, speed, lang="pt-br")` devolve amostras `float32`, que viram `int16` na fila. Se a fala foi parada, devolve `True` mesmo assim: com `False`, o RealtimeTTS espera 0,2 s para tentar de novo.
+  - `shutdown()`: cancela um download em andamento e solta o modelo.
+- **`EdgePcmEngine(voice, rate, pitch)`**: as vozes neurais da Microsoft, pela internet.
+  - `synthesize(text)`: baixa o MP3 (`_download`, que desiste se a fala for parada) e decodifica com o `miniaudio`. Erros (sem internet, serviço fora do ar) ficam em `error`.
 
 #### [interruption.py](src/voice/interruption.py): eco e comandos de parar
 
@@ -372,7 +401,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_show_answer(text, state)`: muda o estado **antes** de mandar a resposta, para a interface já saber se é resposta falada ou só em texto.
 - `_show_pending_answer(state)`: mostra a resposta que esperava a voz. É chamada quando o som começa, quando a voz falha ou quando é cancelada antes do som (a resposta nunca se perde).
 - `async _finish_tasks()`: espera as tarefas em andamento (usado no `shutdown`).
-- `_speak(text, cancel)`: roda na thread `speech`. Cria um `MouthFollower` e chama `TextToSpeech.speak`. `on_start` e o fim voltam para a thread do serviço via `_call`. `on_level` vai **direto** para o listener: é só um número, e não precisa passar pela fila de decisões.
+- `_speak(text, cancel)`: roda na thread `speech`. Cria um `MouthFollower` e chama `speak` da voz atual (`self._tts`, lida na hora: se a voz foi trocada, já fala pela nova). `on_start` e o fim voltam para a thread do serviço via `_call`. `on_level` vai **direto** para o listener: é só um número, e não precisa passar pela fila de decisões.
 - `_on_speech_started(text, cancel)`: se a fala já foi cancelada, ignora. Senão marca `_playing`, guarda o texto para o filtro de eco e mostra a resposta com estado SPEAKING.
 - `_on_speech_finished(cancel)`: se for a fala pedida por último, garante que a resposta apareceu; se for a que estava tocando, limpa `_playing`, abre a janela de eco de 3 s e volta para IDLE.
 - `_speaking` (propriedade): `_playing is not None`.
@@ -380,6 +409,10 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_stop_speech()`: cancela e mostra a resposta pendente em texto.
 - `_set_speaking(enabled)`: salva na config; ao desligar, cala na hora.
 - `_set_listening(enabled)`: salva, liga ou desliga o microfone e avisa.
+- `_make_tts(engine)`: cria a voz do config (`tts_engine`), ou a pedida, sem carregar. O Kokoro recebe `kokoro_voice` e a velocidade de `tts_rate`; o Edge recebe `tts_voice`, `tts_rate` e `tts_pitch`.
+- `_load_tts()`: manda carregar a voz atual na thread `speech`. Como ela é uma fila de uma thread só, a primeira resposta falada espera a carga terminar. Se o modelo do Kokoro ainda não foi baixado, avisa `TTS_DOWNLOADING`.
+- `_load_tts_now(tts)`: roda na thread `speech`. Se `load()` falhar, pede `_on_tts_failed` pelo `_call` e **espera** a troca (até `TTS_SWAP_WAIT_S`). Assim a resposta que já esperava na fila sai pela voz nova. Fechando o app, desiste sem esperar.
+- `_on_tts_failed(tts, message, swapped)`: se a voz que falhou ainda é a atual e era o Kokoro, troca para o Edge nesta sessão e avisa `TTS_FALLBACK`. A config não muda: na próxima vez que o app abrir, tenta o Kokoro de novo.
 - `_make_stt(engine)`: cria o motor do config (`stt_engine`), ou o pedido, com o idioma, o modelo e o microfone (`_find_microphone`, que usa o padrão se o escolhido sumiu).
 - `_start_listening()`: liga numa thread descartável (`listen-start`). Não faz nada se já estiver ouvindo ou carregando o mesmo motor (`_stt_starting`).
 - `_run_listener(stt)`: chama `stt.start(...)`, que bloqueia enquanto carrega. `on_text`, `on_error` e `on_partial` voltam pelo `_call`, junto com o motor de onde vieram.
@@ -389,7 +422,7 @@ Transforma volume em abertura de boca (0 a 1). Um por fala.
 - `_on_heard(text, stt)`: a decisão do que fazer com o que foi ouvido (ver [3.4](#34-pergunta-falada)).
 - `_wake_command(text)`: o pedido depois da palavra de ativação, ou `None`. Se a própria fala do Bob começa com a palavra ("Bob aqui!"), uma frase parecida com ela continua sendo tratada como eco.
 - `_in_echo_window()`: falando agora, ou falou há menos de `ECHO_WINDOW_S`.
-- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz (`_make_tts`), a escuta se mudou o idioma, o motor, o modelo ou o microfone (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Interrompe a fala em andamento e liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso. No fim chama `_touch()`, porque `sleep_after` pode ter mudado.
+- `reload_settings()` / `_reload_settings()`: depois que as configurações mudam, recria o que foi montado com os valores antigos: a voz, se mudou alguma das `TTS_KEYS` (motor, vozes, velocidade, tom; recarregar o Kokoro custa segundos), a escuta se mudou o idioma, o motor, o modelo ou o microfone (`_make_stt`) e o agente (`_bob = None`, recriado na próxima pergunta com modelo, instrução e memória novos). Se a voz mudou, interrompe a fala em andamento e libera a voz antiga na thread `speech`. Liga ou desliga o microfone conforme `listen_enabled`. O resto (`echo_filter`, `wake_words`, `dialog_duration`...) já é lido do config a cada uso. No fim chama `_touch()`, porque `sleep_after` pode ter mudado.
 - `_touch()`: acorda (avisa `on_sleeping_changed(False)` se estava dormindo), cancela a contagem e agenda `_fall_asleep` para daqui a `sleep_after` segundos. Com `0`, não agenda: nunca dorme.
 - `_fall_asleep()`: se estiver pensando, falando ou com fala pendente, só recomeça a contagem (por segurança, já que `_set_state` também a recomeça). Senão marca `_sleeping` e avisa `on_sleeping_changed(True)`.
 - `_on_listening_failed(message)`: se a escuta continua ligada, é falha pontual (internet piscou) e só registra; se não conseguiu nem começar, desliga a opção e avisa com `MIC_ERROR`.
@@ -607,7 +640,7 @@ Você fala "que horas são?" com "Ouvir" e "Falar respostas" ligados:
 | | thread Qt | sua mensagem no chat, "..." em cima do Bob, animação de pensando |
 | | thread `assistant` | `await bob.chat` → modelo chama `get_datetime("hora")` → "São 14:05!" |
 | ~2 s | thread `assistant` | voz ligada: `_speech_pending`, `_speak` vai para a fila |
-| | thread `speech` | edge-tts gera o áudio |
+| | thread `speech` | o Kokoro gera a primeira frase (~1,5 s na CPU) |
 | ~3 s | thread `speech` → `_call` | `on_start` → `_on_speech_started` → SPEAKING + resposta |
 | | thread Qt | "..." sai, balão e mensagem no chat aparecem **junto com o som**, a boca começa a seguir a voz |
 | ~4 s | thread `speech` → `_call` | fim → `_on_speech_finished` → IDLE; janela de eco de 3 s |
@@ -622,7 +655,7 @@ O CLI hoje usa só o `Bob` (texto puro, `await bob.chat`). Como nada fora de `sr
 **Voz no terminal, sem o serviço** (simples, sem interrupção):
 ```python
 stt = GoogleSpeechToText()                  # listen_once é só do motor do Google
-tts = TextToSpeech(voice=..., rate=..., pitch=...)
+tts = RealtimeTextToSpeech(KokoroEngine("pm_alex"))   # ou EdgePcmEngine(voice=..., rate=..., pitch=...)
 texto = stt.listen_once()                   # bloqueia até você falar
 resposta = await bob.chat(texto)
 await asyncio.to_thread(tts.speak, resposta)   # speak bloqueia; to_thread não trava o loop
